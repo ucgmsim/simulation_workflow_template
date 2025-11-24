@@ -38,7 +38,7 @@ flowchart TD
     A --> D(realisation_to_srf *event*)
 
     %% emod3d concurrency limit
-    E[cleanup_emod3d *event-{{runahead}}*] --> B
+    E[cleanup_emod3d *event-runahead*] --> B
 
     %% Velocity model chain
     B --> F(create_e3d_par *event*)
@@ -88,3 +88,17 @@ flowchart TD
 | lf_to_xarray                  | event              | Converts EMOD3D outputs into xyts + waveform files.                                                                                                        |
 | realisation_to_srf            | event              | Produces SRF.                                                                                                                                              |
 | upload_results                | event              | Uploads results.                                                                                                                                           |
+
+### Workflow queues
+
+To avoid overwhelming HPCs the workflow has internal queues that buffer the number of simultaneous jobs submitted in each category.
+
+| Queue      | Jobs                                                                                            | Limit |
+| ---------- | ----------------------------------------------------------------------------------------------- | ----: |
+| rclone     | upload_results                                                                                  |     1 |
+| large_job  | emod3d_large                                                                                    |     4 |
+| medium_job | emod3d_medium                                                                                   |     4 |
+| small_job  | emod3d_small                                                                                    |     4 |
+| throttle   | create_e3d_par, bb_sim, im_calc, realisation_to_srf, generate_station_coordinates, lf_to_xarray |     3 |
+| hf         | generate_stoch, hf_sim                                                                          |     5 |
+| vm         | generate_velocity_model                                                                         |     5 |
