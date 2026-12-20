@@ -1,0 +1,587 @@
+#!Jinja2
+{#- ----------------------------------------------------------------------------
+    [= title =]: each event of a set (a directory of realisations)
+    simulated with topography (SW4), the rupture from the rupture generator
+    and the high frequencies from hf-simulation (Rust). One cycle per event:
+    cycle N is line N of <set>/events.txt.
+
+    Install a set from the repository root with
+
+        just install SET                    # on the justfile's default site
+        just site=nesi install SET          # or on another
+
+    which runs `cylc vip . -n <name>/<set>` with NAME, SET, SITE, UPLOAD_URL
+    (the justfile's settings) and the container from container/.
+
+    Everything that differs between clusters (platforms, job directives, the
+    SW4 launch and accounting, paths) is in site/<site>.cylc, included first
+    so that its environment (CONTAINER_DIR, NZCVM_STORE, ...) is set before this
+    file's uses it; Cylc merges the sections of both. Keep the Jinja2 to
+    substitutions: etc/check_jinja.py fails CI on any branch or loop.
+---------------------------------------------------------------------------- #}
+{# The events in cycle order (`just events SET`). #}
+{% set EVENTS_TXT %}{% include SET ~ "/events.txt" %}{% endset %}
+{% set N_EVENTS = EVENTS_TXT.split() | length %}
+
+{# Events admitted at once (lib/python/event_slot.py). Each holds its velocity
+   model and SW4 output until cleanup; a stuck event (a failed task and
+   nothing running) does not count. Twice the SW4 queue keeps SW4 fed while
+   the rest of each event's pipeline runs. #}
+{% set EVENTS_IN_FLIGHT = 64 %}
+{# SW4 jobs submitted at once. Set it at or a little above what the site's
+   per-user limits will run at the set's job shapes (<set>/sw4_<site>.txt),
+   so the batch system sets the pace: lower leaves nodes idle, much higher
+   only moves the wait into its queue. Cascade's shortq ran at most 15,360
+   ncpus (40 whole nodes) and 29.6 TB a user in Dec 2026. #}
+{% set SW4_JOBS = 40 %}
+
+{# The NZCVM data the velocity model and the rupture generator read: the
+   release matching the container's nzcvm (container/ucgmsim-packages.txt). #}
+{% set NZCVM_RELEASE = "v2026.12.6" %}
+{# ucgmsim/sw4 single_precision's head on 19 Nov 2026 (#48): sources in the curvilinear grid's
+   bottom rows scaled by h^3 (#45) and SRF sources by the model's shear
+   modulus (#47). Keep one commit for the whole campaign. #}
+{% set SW4_COMMIT = "5b31a786c002d8d51a4f5d0510b7d70b634ebd95" %}
+
+{# Every station's location, Vs30, Z1.0, Z2.5, kappa and Q exponent (the
+   realtime workflow's site table), fetched with rclone and checked against
+   this checksum (fetch_sites). #}
+{% set SITES_URL = "dropbox:/QuakeCoRE/Jake/realtime_simulations/sites.parquet" %}
+{% set SITES_SHA256 = "10642bba3af2decb60246a1d3f70abc89416bc4e9ca30fb84299c15de65cdb44" %}
+
+{# Everything the cluster decides: site/cascade.cylc or site/nesi.cylc. #}
+{% include "site/" ~ SITE ~ ".cylc" %}
+
+[meta]
+    title = {{ NAME }}, {{ SET }} on {{ SITE }}
+    description = """
+    {{ N_EVENTS }} events of {{ SET }} with topography, one cycle
+    each (cycle N is line N of {{ SET }}/events.txt). At most
+    {{ EVENTS_IN_FLIGHT }} events in flight and {{ SW4_JOBS }} SW4 jobs
+    submitted at once; each SW4 job is shaped for its event
+    ({{ SET }}/sw4_{{ SITE }}.txt, broadcast by size_sw4).
+
+    Files per event, in share/<event>/ (which `cylc reinstall` leaves alone):
+
+        realisation.json          the event's realisation, as the source and
+                                  HF tasks completed it
+        realisation.h5            the rupture generator's fields file, with
+                                  the rupture file and fault system it drew
+                                  from (realisation.toml/.geojson)
+        realisation.srf, srf.h5   its SRF, and that SRF as SW4 reads it
+        stoch.h5                  the slip model hf-sim reads
+        realisation.hf            HF waveforms (hf-simulation)
+        stations/                 SW4's stations.h5 and the site table cut
+                                  to the domain (stations.parquet)
+        lf/                       realisation.json, velocity_model/, sw4/,
+                                  realisation.lf/.bb, intensity_measures.h5,
+                                  shake_movie.mp4/.json
+        *_subset.hf/.lf/.bb       the observation stations only
+
+    and across events, every event's IMs as an IMDB (ucgmsim/imdb), in hive
+    partitions DuckDB's read_duckdb reads as one (task imdb):
+
+    share/imdb/event_id=<event>/imdb.duckdb
+
+[% if purpose == 'validation' %]
+    and its observation stations' rotd50 IMs, EAS, GMM estimates, metadata
+    and fault plane in long format, to compute residuals from
+    (bin/slice_imdb.py), likewise:
+
+    share/slices/event_id=<event>/slice.parquet
+
+[% endif %]
+    uploaded to {{ UPLOAD_URL }}/{{ SET }}/<event> with the job logs, but
+    for the full waveforms (realisation.hf, lf/realisation.lf/.bb): of those
+    only the observation stations' subsets go. `cleanup` checks every upload
+    against Dropbox, then deletes the velocity model and SW4's working files,
+    keeping the rest, the full waveforms included, in the share directory.
+    share/imdb goes to {{ UPLOAD_URL }}/{{ SET }}/imdb, an event at a time.
+[% if purpose == 'validation' %]
+    share/slices goes to {{ UPLOAD_URL }}/{{ SET }}/slices.
+[% endif %]
+    """
+
+[scheduler]
+    allow implicit tasks = False
+
+[scheduling]
+    cycling mode = integer
+    initial cycle point = 1
+    final cycle point = {{ N_EVENTS }}
+    # The runahead limit is the whole campaign: event_slot, not the window
+    # from the oldest active cycle, decides when an event starts, so a slow or
+    # stuck event no longer holds back every event behind it.
+    runahead limit = P{{ N_EVENTS }}
+    [[queues]]
+        [[[sw4]]]
+            limit = {{ SW4_JOBS }}
+            members = sw4
+        [[[rclone]]]
+            # The login node runs every rclone (Cascade's compute nodes have
+            # no internet): one at a time, so the uploads don't load it.
+            limit = 1
+            members = upload, cleanup
+    [[xtriggers]]
+        # Sequential: cycle N + 1 is spawned only once cycle N is admitted, so
+        # only one event waits here at a time.
+        slot = event_slot(point=%(point)s, limit={{ EVENTS_IN_FLIGHT }}, run_dir=%(workflow_run_dir)s, sequential=True):PT1M
+    [[graph]]
+        R1 = """
+        fetch_container & build_sw4 & fetch_sites
+        fetch_container => fetch_nzcvm_data
+        """
+        P1 = """
+        @slot => start => size_sw4
+
+        # Every command that takes a realisation writes to it (its log trail,
+        # and defaults it was missing), and a task reading the file while
+        # another writes it reads half of it. So the event's realisation is
+        # used by one task at a time, in this chain, and the LF tasks, which
+        # run beside the HF ones, have their own copy (lf/realisation.json).
+        start & fetch_nzcvm_data[^] => generate_rupture => rupture_to_srf => check_srf & fetch_sites[^] => generate_station_coordinates => derive_lf_realisation => generate_stoch => hf_sim
+
+        check_srf => srf_to_hdf5
+        derive_lf_realisation => generate_velocity_model
+        srf_to_hdf5 & generate_velocity_model & size_sw4 & build_sw4[^] => sw4 => lf_to_xarray
+        lf_to_xarray & hf_sim => bb_sim => im_calc
+        hf_sim & bb_sim => extract_subset
+        im_calc => imdb
+        im_calc & imdb & extract_subset => upload => cleanup
+        # The movie is optional: a failed one is reported, and the event
+        # uploads without it.
+        im_calc => shake_movie
+        shake_movie:finish | shake_movie:submit-fail? => upload
+        sw4:start => record_sw4 => cleanup
+        """
+
+[runtime]
+    [[root]]
+        # A filesystem or network hiccup on one of many events should not
+        # need a person. Not SW4, whose retry would cost its whole run.
+        execution retry delays = PT5M
+        pre-script = """
+        : "${EVENT:?no event on line $CYLC_TASK_CYCLE_POINT of {{ SET }}/events.txt}"
+        """
+        [[[environment]]]
+            # Cycle point N is line N of events.txt.
+            EVENT = $(sed -n "${CYLC_TASK_CYCLE_POINT}p" "$CYLC_WORKFLOW_RUN_DIR/{{ SET }}/events.txt")
+            # The site's container cache (site/<site>.cylc), one file a sha256.
+            CONTAINER = $CONTAINER_DIR/runner-{{ CONTAINER_SHA256 }}.sif
+            # Outputs live in the share directory, which `cylc reinstall`
+            # leaves alone; the installed realisation is only read, by start.
+            SHARE_DIR = $CYLC_WORKFLOW_SHARE_DIR/$EVENT
+            REALISATION = $CYLC_WORKFLOW_SHARE_DIR/$EVENT/realisation.json
+            LF_DIR = $CYLC_WORKFLOW_SHARE_DIR/$EVENT/lf
+            LF_REALISATION = $CYLC_WORKFLOW_SHARE_DIR/$EVENT/lf/realisation.json
+            # Every event's IMDB as a hive partition, event_id=<event>/
+            # (task imdb), uploaded beside the events as <set>/imdb.
+            IMDB_DIR = $CYLC_WORKFLOW_SHARE_DIR/imdb
+            IMDB_UPLOAD_DIR = {{ UPLOAD_URL }}/{{ SET }}/imdb
+[% if purpose == 'validation' %]
+            # Each IMDB's slice for residuals, in the same partitions (task imdb).
+            SLICE_DIR = $CYLC_WORKFLOW_SHARE_DIR/slices
+            SLICE_UPLOAD_DIR = {{ UPLOAD_URL }}/{{ SET }}/slices
+[% endif %]
+            UPLOAD_DIR = {{ UPLOAD_URL }}/{{ SET }}/$EVENT
+            # The site table, as fetch_sites left it.
+            SITES_TABLE = $CYLC_WORKFLOW_SHARE_DIR/sites.parquet
+            # The run and share directories are bound at their own paths, so
+            # paths the container writes into input files (SW4's input.in)
+            # are valid on the host too, where SW4 runs.
+            APPTAINER_BIND = "$CYLC_WORKFLOW_RUN_DIR,$CYLC_WORKFLOW_SHARE_DIR"
+            APPTAINERENV_NZCVM_DATA_ROOT = /nzcvm
+            NZCVM_DATA = $CYLC_WORKFLOW_SHARE_DIR/nzcvm_data
+            SW4_BUILD_DIR = $CYLC_WORKFLOW_SHARE_DIR/sw4-build
+
+    # Tasks on the scheduler's host: a broadcast, a file copy or a wait, too
+    # small for a batch job.
+    [[SCHEDULER_HOST]]
+        platform = localhost
+        execution time limit = PT10M
+
+    # Downloads and uploads: Dropbox and the network have bad minutes. The
+    # site puts them where there is internet.
+    [[NETWORK]]
+        execution retry delays = 3*PT5M
+        execution time limit = PT2H
+
+    # Tasks that read the NZCVM data, bound as /nzcvm.
+    [[NZCVM]]
+        pre-script = """
+        : "${EVENT:?no event on line $CYLC_TASK_CYCLE_POINT of {{ SET }}/events.txt}"
+        nzcvm=$(readlink -f "$NZCVM_DATA")
+        [[ -f "$nzcvm/COMPLETE" ]] || { echo "no NZCVM data at $NZCVM_DATA: run fetch_nzcvm_data" >&2; exit 1; }
+        export APPTAINER_BIND="$APPTAINER_BIND,$nzcvm:/nzcvm"
+        """
+
+    # ------------------------------------------------------------- set-up --
+
+    [[fetch_container]]
+        inherit = NETWORK
+        script = """
+        if [[ -f "$CONTAINER" ]] && echo "{{ CONTAINER_SHA256 }}  $CONTAINER" | sha256sum --check --status; then
+            echo "Container already present and verified."
+            exit 0
+        fi
+        # Other workflows may fetch the same container at once: each
+        # downloads to its own file and renames it into place.
+        mkdir -p "$CONTAINER_DIR"
+        part=$(mktemp "$CONTAINER.XXXXXX.part")
+        if ! { wget --no-verbose -O "$part" "{{ CONTAINER_URL }}" &&
+               echo "{{ CONTAINER_SHA256 }}  $part" | sha256sum --check; }; then
+            rm -f "$part"
+            exit 1
+        fi
+        chmod 644 "$part"
+        mv -f "$part" "$CONTAINER"
+        apptainer inspect "$CONTAINER"
+        """
+
+    [[fetch_sites]]
+        inherit = NETWORK
+        # Downloaded beside the table and renamed into place, so no task
+        # reads half of it.
+        script = """
+        if [[ -f "$SITES_TABLE" ]] && echo "{{ SITES_SHA256 }}  $SITES_TABLE" | sha256sum --check --status; then
+            echo "Site table already present and verified."
+            exit 0
+        fi
+        rclone copyto "{{ SITES_URL }}" "$SITES_TABLE.part"
+        echo "{{ SITES_SHA256 }}  $SITES_TABLE.part" | sha256sum --check
+        mv -f "$SITES_TABLE.part" "$SITES_TABLE"
+        """
+
+    [[fetch_nzcvm_data]]
+        inherit = NETWORK
+        # The release's models and resources zips (bin/nzcvm_release.py reads
+        # their links and SHA-256s from the release), verified, unpacked and
+        # kept in the site's store under the tag and checksums, shared with
+        # every workflow that fetches the same release. About 1.2 GB.
+        script = """
+        api=https://api.github.com/repos/ucgmsim/nzcvm/releases/tags/{{ NZCVM_RELEASE }}
+        curl -fsSL "$api" > release.json
+        python3 -I "$CYLC_WORKFLOW_RUN_DIR/bin/nzcvm_release.py" release.json > files.txt
+        tag=$(head -1 files.txt)
+        key=$(tail -n +2 files.txt | cut -d' ' -f3 | sha256sum | cut -c1-12)
+        store="$NZCVM_STORE/$tag-$key"
+        if [[ ! -f "$store/COMPLETE" ]]; then
+            mkdir -p "$NZCVM_STORE"
+            work=$(mktemp -d "$store.XXXXXX.part")
+            tail -n +2 files.txt | while read -r name url sha; do
+                wget --no-verbose -O "$work/$name" "$url"
+                echo "$sha  $work/$name" | sha256sum --check
+                unzip -q "$work/$name" -d "$work"
+                rm -f "$work/$name"
+            done
+            for want in models resources/dem.zarr resources/vs30.zarr resources/coastline.wkb.gz; do
+                [[ -e "$work/$want" ]] || { echo "nzcvm $tag: no $want in its zips" >&2; rm -rf "$work"; exit 1; }
+            done
+            cp files.txt "$work/RELEASE"
+            touch "$work/COMPLETE"
+            chmod -R a+rX "$work"
+            mv -T "$work" "$store" 2>/dev/null || rm -rf "$work"
+        fi
+        [[ -f "$store/COMPLETE" ]]
+        ln -sfn "$store" "$NZCVM_DATA"
+        echo "NZCVM data: nzcvm $tag from $store"
+        container=v$(apptainer exec -c "$CONTAINER" python -c "import importlib.metadata as m; print(m.version('nzcvm'))")
+        if [[ "$container" != "$tag" ]]; then
+            echo "WARNING: NZCVM data from nzcvm $tag, but the container runs nzcvm $container" >&2
+        fi
+        """
+
+    [[build_sw4]]
+        # The spack setup in the sw4 fork (install.sh), with the compiler and
+        # MPI SW4 runs with (site/<site>.cylc: the modules, SW4_ROOT,
+        # SW4_COMPILER, SW4_VARIANTS). The build root is shared by every
+        # workflow on the site, so a commit already built is reused.
+        script = """
+        export SW4_URL=https://github.com/ucgmsim/sw4.git
+        "$CYLC_WORKFLOW_RUN_DIR/bin/build_sw4.sh" {{ SW4_COMMIT }} "$SW4_BUILD_DIR"
+        # Without zfp, SW4 ignores the frames' zfp-precision and writes them
+        # uncompressed, several times the scratch: refuse such a build here.
+        grep -q '+zfp' "$SW4_BUILD_DIR/sw4_spec.txt" || { echo "SW4 was built without +zfp" >&2; exit 1; }
+        """
+        execution time limit = PT6H
+
+    # ---------------------------------------------------------- per event --
+
+    [[start]]
+        inherit = SCHEDULER_HOST
+        # Admitted by event_slot. Copies the installed realisation into the
+        # share directory, where the event's tasks complete it.
+        script = """
+        mkdir -p "$LF_DIR"
+        cp "$CYLC_WORKFLOW_RUN_DIR/{{ SET }}/$EVENT/realisation.json" "$REALISATION"
+        """
+
+    [[size_sw4]]
+        inherit = SCHEDULER_HOST
+        # This event's SW4 job shape on the site, from its line in
+        # {{ SET }}/sw4_{{ SITE }}.txt (the same order as events.txt), as the
+        # site's sw4_broadcast turns it into directives.
+        script = """
+        : "${EVENT:?no event on line $CYLC_TASK_CYCLE_POINT of {{ SET }}/events.txt}"
+        read -r event nodes memory hours < <(sed -n "${CYLC_TASK_CYCLE_POINT}p" "$CYLC_WORKFLOW_RUN_DIR/{{ SET }}/sw4_{{ SITE }}.txt")
+        [[ "$event" == "$EVENT" ]] || { echo "line $CYLC_TASK_CYCLE_POINT of sw4_{{ SITE }}.txt is $event, not $EVENT" >&2; exit 1; }
+        echo "$EVENT: $nodes nodes, $memory, $hours h"
+        sw4_broadcast "$nodes" "$memory" "$hours"
+        """
+
+    [[generate_rupture]]
+        inherit = NZCVM
+        # The rupture generator, from the realisation's rupture_generation
+        # section (its defaults, with realisation-gen's interface
+        # or slab overrides per source), with shear speed and density from
+        # NZCVM. Writes the generator's fields file, and beside it the rupture
+        # file and fault system it drew from (realisation.toml,
+        # realisation.geojson).
+        script = apptainer exec -c "$CONTAINER" generate-rupture "$REALISATION" "$SHARE_DIR/realisation.h5"
+        execution time limit = PT30M
+
+    [[rupture_to_srf]]
+        # The SRF of the fields file, for check-srf and SW4. The run record
+        # goes into the SRF's comments.
+        script = apptainer exec -c "$CONTAINER" rupture-to-srf "$SHARE_DIR/realisation.h5" "$SHARE_DIR/realisation.srf"
+        execution time limit = PT15M
+
+    [[check_srf]]
+        script = apptainer exec -c "$CONTAINER" check-srf "$REALISATION" "$SHARE_DIR/realisation.srf"
+        execution time limit = PT15M
+
+    [[srf_to_hdf5]]
+        script = apptainer exec -c "$CONTAINER" srf-to-hdf5 "$SHARE_DIR/realisation.srf" "$SHARE_DIR/srf.h5"
+        execution time limit = PT30M
+
+    [[generate_station_coordinates]]
+        # The stations in the domain: SW4's stations.h5, and the site table
+        # cut to them (stations.parquet), which hf-sim and bb-sim read.
+        script = """
+        mkdir -p "$SHARE_DIR/stations"
+        apptainer exec -c "$CONTAINER" generate-station-coordinates "$REALISATION" "$SITES_TABLE" "$SHARE_DIR/stations" --format sw4
+        """
+        execution time limit = PT30M
+
+    [[derive_lf_realisation]]
+        inherit = SCHEDULER_HOST
+        # The LF tasks' own copy, so they never read the file the HF tasks
+        # are writing.
+        script = cp "$REALISATION" "$LF_REALISATION"
+
+    [[generate_stoch]]
+        # The slip model hf-sim reads, from the fields file, so each plane
+        # takes its own source's HF stress parameter.
+        script = apptainer exec -c "$CONTAINER" generate-stoch "$REALISATION" "$SHARE_DIR/realisation.h5" "$SHARE_DIR/stoch.h5"
+        execution time limit = PT30M
+
+    [[hf_sim]]
+        # hf-simulation, the Rust port: nothing here reads the 3D model or
+        # the topography. Each station's kappa and Q exponent come from the
+        # site table.
+        script = apptainer exec -c "$CONTAINER" hf-sim "$REALISATION" "$SHARE_DIR/stoch.h5" "$SHARE_DIR/stations/stations.parquet" "$SHARE_DIR/realisation.hf"
+        execution time limit = PT2H
+
+    [[generate_velocity_model]]
+        inherit = NZCVM
+        script = """
+        mkdir -p "$LF_DIR/velocity_model"
+        apptainer exec -c "$CONTAINER" create-nzvm-input "$LF_REALISATION" "$LF_DIR/velocity_model/sw4.json" --format sw4
+        apptainer exec -c "$CONTAINER" nzcvm generate "$LF_DIR/velocity_model/sw4.json" "$LF_DIR/velocity_model/sw4.sfile" --format sfile --n-threads 16 --log-file "$CYLC_TASK_LOG_DIR/nzcvm.log" --log-level INFO
+        apptainer exec -c "$CONTAINER" validate-sfile "$LF_DIR/velocity_model/sw4.sfile"
+        """
+        execution time limit = PT2H
+
+    # ------------------------------------------------------ low frequency --
+
+    [[sw4]]
+        # The shape here is a placeholder; size_sw4 broadcasts each event's
+        # own before this is submitted. The site's pre-script loads SW4's
+        # compiler and MPI and defines sw4_launch.
+        script = """
+        : "${EVENT:?no event on line $CYLC_TASK_CYCLE_POINT of {{ SET }}/events.txt}"
+        mkdir -p "$LF_DIR/sw4"
+        apptainer exec -c "$CONTAINER" create-sw4-input "$LF_REALISATION" "$SHARE_DIR/stations/stations.h5" "$SHARE_DIR/srf.h5" "$LF_DIR/velocity_model/sw4.sfile" "$LF_DIR/sw4" "$LF_DIR/sw4/input.in"
+        cd "$LF_DIR/sw4"
+        # Frames from an earlier run (a retrigger) would mix with this run's
+        # in the movie (realtime workflow, 86339e4).
+        rm -f ./*.sw4img.h5
+        # SW4 creates this on every rank if it is missing, and they race.
+        mkdir -p tmp-sw4
+        sw4_launch "$SW4_BUILD_DIR/sw4" input.in &> "$CYLC_TASK_LOG_DIR/sw4.log"
+        """
+        execution time limit = PT12H
+        execution retry delays =
+        [[[environment]]]
+            OMP_NUM_THREADS = 4
+            OMP_PLACES = cores
+            OMP_PROC_BIND = close
+            # The OpenMP runtime prints its settings and every thread's
+            # binding into job.err.
+            OMP_DISPLAY_ENV = true
+            OMP_DISPLAY_AFFINITY = true
+            # SW4's region timers as CSV, and (numa_bind.sh, where the site
+            # uses it) each rank's binding and true peak memory, all in the
+            # job's log directory.
+            SW4_TIMERS_CSV = $CYLC_TASK_LOG_DIR/sw4_timers.csv
+            RANK_LOG_DIR = $CYLC_TASK_LOG_DIR/ranks
+
+    [[record_sw4]]
+        inherit = SCHEDULER_HOST
+        # The scheduler's accounting of the SW4 job, failed or not, to check
+        # the job shapes against. It starts with SW4 and waits for its job to
+        # leave the queue, polling every two minutes (the site's
+        # sw4_job_queued), then saves the site's accounting (sw4_accounting)
+        # and every rank's true peak memory (numa_bind.sh), largest first. It
+        # only waits, so it runs on the scheduler host rather than holding a
+        # batch job for SW4's whole run.
+        script = """
+        : "${EVENT:?no event on line $CYLC_TASK_CYCLE_POINT of {{ SET }}/events.txt}"
+        status=$(find "$CYLC_WORKFLOW_RUN_DIR/log/job/$CYLC_TASK_CYCLE_POINT/sw4" \
+            -mindepth 1 -maxdepth 1 -name '[0-9]*' | sort | tail -1)/job.status
+        job=$(sed -n 's/^CYLC_JOB_ID=//p' "$status")
+        while sw4_job_queued "$job"; do sleep 120; done
+        sleep 60
+        sw4_accounting "$job"
+        ranks="$(dirname "$status")/ranks"
+        if compgen -G "$ranks/rank-*.txt" > /dev/null; then
+            for f in "$ranks"/rank-*.txt; do
+                printf '%s %s %s\n' "$(sed -n 's/^max_rss_kb //p' "$f")" "$(basename "$f" .txt)" "$(sed -n '1s/.* on //p' "$f")"
+            done | sort -rn > "$CYLC_TASK_LOG_DIR/rank_peaks.txt"
+            awk '{ s += $1; n++ } END { if (n) printf "%d ranks, mean peak %.2f GB\n", n, s / n / 1048576 }' "$CYLC_TASK_LOG_DIR/rank_peaks.txt"
+            head -5 "$CYLC_TASK_LOG_DIR/rank_peaks.txt" | awk '{ printf "  %s on %s: %.2f GB\n", $2, $3, $1 / 1048576 }'
+        fi
+        """
+        # As long as the longest SW4 job may run, and more.
+        execution time limit = PT30H
+        execution retry delays =
+
+    [[lf_to_xarray]]
+        # Its own job: a batch script runs on SW4's first node only, with that
+        # node's share of the memory. Holds the whole LF in memory.
+        script = apptainer exec -c "$CONTAINER" lf-to-xarray "$LF_DIR/sw4/out.h5" "$LF_DIR/realisation.lf" --format sw4
+        execution time limit = PT30M
+
+    # -------------------------------------------------- broadband and IMs --
+
+    [[bb_sim]]
+        # SW4 has already low-passed the LF (its prefilter matches bb.flo),
+        # so only the HF leg is filtered.
+        script = apptainer exec -c "$CONTAINER" bb-sim "$LF_REALISATION" "$SHARE_DIR/stations/stations.parquet" "$LF_DIR/realisation.lf" "$SHARE_DIR/realisation.hf" "$LF_DIR/realisation.bb" --filter hf
+        execution time limit = PT1H
+
+    [[im_calc]]
+        # im-calculation 2026.12.2 computes FAS without Konno-Ohmachi matrices
+        # on disk, so there is no directory to bind (workflow b464fac).
+        script = apptainer exec -c "$CONTAINER" im-calc "$LF_REALISATION" "$LF_DIR/realisation.bb" "$LF_DIR/intensity_measures.h5"
+        # The largest crustal events ran 1.5-2 h on Cascade's 16 cpus.
+        execution time limit = PT4H
+
+    [[imdb]]
+        # The event's IMs as an IMDB (ucgmsim/imdb's schema), in a hive
+        # partition, so DuckDB reads every event's as one table:
+        #   read_duckdb('imdb/*/imdb.duckdb', table_name = 'records',
+        #               hive_partitioning = true)
+        # create-imdb builds beside the file and moves it in, so the glob
+        # never meets half a database.
+[% if purpose == 'validation' %]
+        # Then the IMDB's slice (bin/slice_imdb.py:
+        # the observation stations' rotd50 IMs, EAS and GMM estimates, with
+        # the fault plane, whose strike the IMDB lacks, from the realisation;
+        # tens of kB to a few MB against the IMDB's 20 MB-1.8 GB), to compute
+        # residuals from; here rather than in a task of its own, so it costs
+        # no extra job.
+[% endif %]
+        script = """
+        mkdir -p "$IMDB_DIR/event_id=$EVENT"
+        apptainer exec -c "$CONTAINER" create-imdb "$IMDB_DIR/event_id=$EVENT/imdb.duckdb" "$LF_DIR/intensity_measures.h5"
+[% if purpose == 'validation' %]
+        mkdir -p "$SLICE_DIR/event_id=$EVENT"
+        apptainer exec -c "$CONTAINER" python -I "$CYLC_WORKFLOW_RUN_DIR/bin/slice_imdb.py" \
+            "$IMDB_DIR/event_id=$EVENT/imdb.duckdb" "$REALISATION" "$SLICE_DIR/event_id=$EVENT/slice.parquet"
+[% endif %]
+        """
+        execution time limit = PT30M
+
+    [[shake_movie]]
+        inherit = NZCVM
+        # The public-facing movie: terrain, waves and rupture from SW4's
+        # surface images and the SRF it ran, ending on the broadband MMI from
+        # im_calc. The coastline is NZCVM's (/nzcvm): given explicitly, as
+        # otherwise shake-movie downloads LINZ's for New Zealand, even
+        # offline. Rendered on CPUs through Mesa, 16 workers. Where the
+        # compute nodes have no internet the site sets SHAKE_MOVIE_OFFLINE
+        # (no GeoNet or Nominatim lookup of the date and place).
+        script = """
+        rm -f "$LF_DIR/shake_movie.mp4" "$LF_DIR/shake_movie.json"
+        # -c gives the container its own small in-memory /tmp, which the
+        # larger events' video segments overfill: give it a directory on
+        # scratch instead.
+        rm -rf "$LF_DIR/shake_movie_tmp"
+        mkdir "$LF_DIR/shake_movie_tmp"
+        apptainer exec -c --bind "$LF_DIR/shake_movie_tmp:/tmp" "$CONTAINER" shake-movie "$LF_DIR/sw4/input.in" "$LF_REALISATION" \
+            --intensity-measures "$LF_DIR/intensity_measures.h5" --output "$LF_DIR/shake_movie.mp4" \
+            --coastline /nzcvm/resources/coastline.wkb.gz --workers 16 ${SHAKE_MOVIE_OFFLINE:+--offline}
+        rm -rf "$LF_DIR/shake_movie_tmp"
+        """
+        execution time limit = PT4H
+
+    [[extract_subset]]
+        # The observation stations (three or four character names, not the
+        # virtual grid's) of the HF, LF and BB, beside each as
+        # realisation_subset.<hf|lf|bb>.
+        script = apptainer exec -c "$CONTAINER" extract-subset "$SHARE_DIR/realisation.hf" "$LF_DIR/realisation.lf" "$LF_DIR/realisation.bb"
+        execution time limit = PT1H
+
+    # ------------------------------------------------------------- output --
+
+    [[upload]]
+        inherit = NETWORK
+        script = """
+        rclone copy "$SHARE_DIR" "$UPLOAD_DIR" \
+            --include "/realisation.{json,h5,srf,toml,geojson}" \
+            --include "/realisation_subset.hf" \
+            --include "/stoch.h5" \
+            --include "/lf/realisation.json" \
+            --include "/lf/realisation_subset.{lf,bb}" \
+            --include "/lf/intensity_measures.h5" \
+            --include "/lf/shake_movie.{mp4,json}" \
+            --order-by size,ascending
+        rclone copy "$IMDB_DIR" "$IMDB_UPLOAD_DIR" --include "/event_id=$EVENT/imdb.duckdb"
+[% if purpose == 'validation' %]
+        # --update leaves a slice there that was remade since at a newer
+        # version of bin/slice_imdb.py.
+        rclone copy "$SLICE_DIR" "$SLICE_UPLOAD_DIR" --include "/event_id=$EVENT/slice.parquet" --update
+[% endif %]
+        """
+
+    [[cleanup]]
+        inherit = NETWORK
+        # The event's last task, so its logs are complete but for this one's.
+        script = """
+        tar -czf "$SHARE_DIR/logs.tar.gz" -C "$CYLC_WORKFLOW_RUN_DIR" "log/job/$CYLC_TASK_CYCLE_POINT"
+        rclone copyto "$SHARE_DIR/logs.tar.gz" "$UPLOAD_DIR/logs.tar.gz"
+        # Every uploaded file must be on Dropbox at its local size before
+        # anything is deleted; a mismatch fails here and keeps it all.
+        rclone check "$SHARE_DIR" "$UPLOAD_DIR" --one-way --size-only \
+            --include "/realisation.{json,h5,srf,toml,geojson}" \
+            --include "/realisation_subset.hf" \
+            --include "/stoch.h5" \
+            --include "/logs.tar.gz" \
+            --include "/lf/realisation.json" \
+            --include "/lf/realisation_subset.{lf,bb}" \
+            --include "/lf/intensity_measures.h5" \
+            --include "/lf/shake_movie.{mp4,json}"
+        rclone check "$IMDB_DIR" "$IMDB_UPLOAD_DIR" --one-way --size-only --include "/event_id=$EVENT/imdb.duckdb"
+[% if purpose == 'validation' %]
+        # The slice is only checked to be there: it may have been replaced by
+        # a newer version, of another size, since upload. No slice is
+        # deleted here.
+        rclone lsf "$SLICE_UPLOAD_DIR/event_id=$EVENT" --files-only --include /slice.parquet | grep -qx slice.parquet
+[% endif %]
+        cd "$SHARE_DIR"
+        rm -rf lf/velocity_model lf/sw4
+        # The full waveforms stay here: only their subsets are on Dropbox.
+        rm -f srf.h5 logs.tar.gz
+        """
+

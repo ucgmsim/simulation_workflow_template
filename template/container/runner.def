@@ -1,0 +1,56 @@
+Bootstrap: docker
+From: earthquakesuc/workflow-bootstrap:{{ WORKFLOW_VERSION }}
+
+%arguments
+    WORKFLOW_VERSION=CHANGEME
+
+%labels
+    org.quakecore.workflow.version {{ WORKFLOW_VERSION }}
+
+%files
+    ucgmsim-packages.txt /ucgmsim-packages.txt
+
+%post
+    # shake-movie (ucgmsim/shake_movie) renders each event's movie: ffmpeg
+    # encodes, and Mesa's software rasteriser (EGL or OSMesa) renders off
+    # screen, as the compute nodes have no GPU. As in the realtime workflow's
+    # runner. An unprivileged build runs as a mapped root that can't switch
+    # to apt's sandbox user, so apt stays root.
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get -o APT::Sandbox::User=root update
+    apt-get -o APT::Sandbox::User=root install -y --no-install-recommends \
+        ffmpeg libegl1 libegl-mesa0 libgl1-mesa-dri libosmesa6
+    rm -rf /var/lib/apt/lists/*
+    # Every ucgmsim package at its pinned release (ucgmsim-packages.txt), in
+    # one pip call so they satisfy each other, with workflow's zfpy exclusion.
+    /sw/venv/bin/pip install --no-cache-dir -r /ucgmsim-packages.txt \
+        "zfpy!=1.0.1.post0"
+
+%environment
+    export RUSTUP_HOME=/sw/rust
+    export CARGO_HOME=/sw/cargo
+    export PATH="/sw/venv/bin:/sw/cargo/bin:/sw/python/bin:$PATH"
+    export VIRTUAL_ENV="/sw/venv"
+    export LD_LIBRARY_PATH="/usr/local/lib:$LD_LIBRARY_PATH"
+
+%test
+    ucgmsim_version=$(python -c "import importlib.metadata as m; print(m.version('ucgmsim-workflow'))")
+    test "$ucgmsim_version" = "{{ WORKFLOW_VERSION }}"
+    for cmd in realisation-gen generate-domain generate-rupture rupture-to-srf check-srf srf-to-hdf5 \
+               generate-station-coordinates create-nzvm-input validate-sfile \
+               create-sw4-input lf-to-xarray generate-stoch hf-sim bb-sim im-calc extract-subset nzcvm shake-movie ffmpeg; do
+        command -v "$cmd" > /dev/null || { echo "missing $cmd" >&2; exit 1; }
+    done
+    grep -E '^[a-z0-9-]+==' /ucgmsim-packages.txt | while IFS='=' read -r name _ version; do
+        installed=$(python -c "import importlib.metadata as m; print(m.version('$name'))")
+        test "$installed" = "$version" || { echo "$name is $installed, pinned $version" >&2; exit 1; }
+    done
+    # A broken zfpy fails at numcodecs' import, and with it every zarr read.
+    # numba caches compiled functions beside their source or in the home
+    # directory; the image is read-only and the test has no home, so give it
+    # somewhere (the jobs, run with `apptainer exec -c`, cache in their home).
+    export NUMBA_CACHE_DIR=$(mktemp -d)
+    python -c "import numcodecs, zarr, nzcvm.models, rupture_generator, hf_simulation"
+    # shake-movie reads SW4's ZFP-compressed frames through hdf5plugin's filter.
+    python -c "import hdf5plugin, h5py, shake_movie.sw4_images; assert h5py.h5z.filter_avail(hdf5plugin.FILTERS['zfp'])"
+    generate-rupture --help > /dev/null

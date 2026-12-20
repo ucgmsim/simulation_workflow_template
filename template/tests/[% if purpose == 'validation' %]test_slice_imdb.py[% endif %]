@@ -1,0 +1,218 @@
+"""bin/slice_imdb.py: the observation stations' rotd50 (or geom) IMs and EAS of an IMDB, one row each."""
+
+import json
+from pathlib import Path
+
+import duckdb
+import pytest
+from slice_imdb import COLUMNS, SLICE_VERSION, bearing, slice_imdb
+
+# The tables slice_imdb.py reads, as ucgmsim/imdb 2026.12.2 (schema 3) has
+# them, with only the columns it needs besides the keys.
+SCHEMA = """
+CREATE TYPE kind AS ENUM ('simulated', 'gmm', 'observed');
+CREATE TYPE tect AS ENUM ('ACTIVE_SHALLOW', 'VOLCANIC', 'SUBDUCTION_INTERFACE', 'SUBDUCTION_SLAB');
+CREATE TABLE events (event_int_id INTEGER, event_id VARCHAR, magnitude FLOAT, tect_type tect, dip FLOAT,
+                     dip_dir FLOAT, trace_wkt VARCHAR);
+CREATE TABLE realisations (rel_int_id INTEGER, rel_id VARCHAR, event_int_id INTEGER, magnitude FLOAT, rake FLOAT,
+                           hypo_lat FLOAT, hypo_lon FLOAT, hypo_depth FLOAT);
+CREATE TABLE sites (site_int_id INTEGER, site_id VARCHAR, lat FLOAT, lon FLOAT, vs30 FLOAT, z1p0 FLOAT,
+                    z2p5 FLOAT, is_real BOOLEAN);
+CREATE TABLE site_event (site_int_id INTEGER, event_int_id INTEGER, rrup FLOAT, rjb FLOAT);
+CREATE TABLE records (record_int_id BIGINT, event_int_id INTEGER, rel_int_id INTEGER, site_int_id INTEGER,
+                      component VARCHAR, kind kind, gmm_key VARCHAR);
+CREATE TABLE scalars_ims (record_int_id BIGINT, PGA FLOAT, PGA_sigma FLOAT, CAV FLOAT, CAV_sigma FLOAT);
+CREATE TABLE psa_ims (record_int_id BIGINT, pSA FLOAT[], pSA_sigma FLOAT[]);
+CREATE TABLE fas_ims (record_int_id BIGINT, FAS FLOAT[], FAS_sigma FLOAT[]);
+CREATE TABLE periods (period_index INTEGER, period DOUBLE);
+INSERT INTO periods VALUES (1, 0.1), (2, 1.0), (3, 20.0);
+CREATE TABLE frequencies (freq_index INTEGER, frequency DOUBLE);
+INSERT INTO frequencies VALUES (1, 0.5), (2, 2.0), (3, 25.0);
+"""
+
+# 2012p578973's plane as realisation-gen writes it (corners: top two first),
+# and as create-imdb writes its trace (normalised: reversed here) and dip,
+# leaving dip_dir NULL. Its GeoNet CMT nodal plane is 187/68/169.
+CORNERS = [
+    (-37.61827763291133, -179.78033808210907, 25627.9),
+    (-37.647533887495285, -179.78485243243108, 25627.9),
+    (-37.64632207524687, -179.79726479974516, 28372.1),
+    (-37.617065804929, -179.79274545429243, 28372.1),
+]
+TRACE = "LINESTRING (-179.784852 -37.647534, -179.780338 -37.618278)"
+
+# Three components of a simulated record with FAS on them all (eas with no
+# value at 25 Hz), and a GMM's rotd50: CAV is NULL on rotd50, as create-imdb
+# writes it, and the GMM has no 20 s pSA. eas has no scalars or pSA.
+RECORDS = [
+    # component, kind, gmm_key, PGA, PGA_sigma, CAV, CAV_sigma, pSA, pSA_sigma, FAS
+    ("rotd50", "simulated", None, 0.5, None, None, None, [0.4, 0.3, 0.01], None, [9.0, 9.0, 9.0]),
+    ("geom", "simulated", None, 0.45, None, 2.0, None, [0.35, 0.25, 0.009], None, [8.0, 8.0, 8.0]),
+    ("000", "simulated", None, 0.6, None, 2.5, None, [0.5, 0.4, 0.02], None, [7.0, 7.0, 7.0]),
+    ("eas", "simulated", None, None, None, None, None, None, None, [0.03, 0.02, None]),
+    ("rotd50", "gmm", "NSHM2022", None, None, None, None, [0.2, 0.1, None], [0.6, 0.7, None], None),
+]
+
+
+def make_realisation(path: Path, corners: list[tuple[float, float, float]] = CORNERS) -> Path:
+    """A realisation.json with one plane: the sources section of realisation-gen's."""
+    geometry = {"type": "fault", "corners": [{"latitude": a, "longitude": o, "depth": d} for a, o, d in corners]}
+    path.write_text(json.dumps({"sources": {"crs": "EPSG:2193", "source_geometries": {"2012p578973": geometry}}}))
+    return path
+
+
+def make_imdb(path: Path, sites: list[str], realisations: int = 1) -> Path:
+    """A one-event IMDB with RECORDS at each site."""
+    with duckdb.connect(str(path)) as con:
+        con.execute(SCHEMA)
+        con.execute("INSERT INTO events VALUES (0, '2012p578973', 5.0, 'ACTIVE_SHALLOW', 68.0, NULL, ?)", [TRACE])
+        for rel in range(realisations):
+            con.execute("INSERT INTO realisations VALUES (?, ?, 0, 5.0, 169.0, -37.6, 178.8, 27.0)", [rel, f"r{rel}"])
+        record = 0
+        for site_int_id, site_id in enumerate(sites):
+            con.execute(
+                "INSERT INTO sites VALUES (?, ?, -37.7, 177.8, 600.0, 0.01, 0.5, ?)",
+                [site_int_id, site_id, len(site_id) <= 4],
+            )
+            con.execute("INSERT INTO site_event VALUES (?, 0, ?, ?)", [site_int_id, 10.0 + site_int_id, 9.0])
+            for component, kind, gmm_key, pga, pga_s, cav, cav_s, psa, psa_s, fas in RECORDS:
+                con.execute(
+                    "INSERT INTO records VALUES (?, 0, 0, ?, ?, ?, ?)", [record, site_int_id, component, kind, gmm_key]
+                )
+                if kind == "simulated" and component != "eas":
+                    con.execute("INSERT INTO scalars_ims VALUES (?, ?, ?, ?, ?)", [record, pga, pga_s, cav, cav_s])
+                if psa is not None:
+                    con.execute("INSERT INTO psa_ims VALUES (?, ?, ?)", [record, psa, psa_s])
+                if fas is not None:
+                    con.execute("INSERT INTO fas_ims VALUES (?, ?, NULL)", [record, fas])
+                record += 1
+    return path
+
+
+def read(path: Path) -> list[dict]:
+    """The slice's rows, as dicts."""
+    with duckdb.connect() as con:
+        result = con.execute("SELECT * FROM read_parquet(?)", [str(path)])
+        names = [d[0] for d in result.description]
+        return [dict(zip(names, row, strict=True)) for row in result.fetchall()]
+
+
+def schema(path: Path) -> dict[str, str]:
+    """The slice's columns and their types."""
+    with duckdb.connect() as con:
+        return dict(
+            con.execute("SELECT column_name, column_type FROM (DESCRIBE FROM read_parquet(?))", [str(path)]).fetchall()
+        )
+
+
+def slice_version(path: Path) -> str | None:
+    """The slice's slice_version metadata, if it has one."""
+    with duckdb.connect() as con:
+        rows = con.execute(
+            "SELECT decode(value) FROM parquet_kv_metadata(?) WHERE decode(key) = 'slice_version'", [str(path)]
+        ).fetchall()
+    return rows[0][0] if rows else None
+
+
+@pytest.fixture
+def realisation(tmp_path: Path) -> Path:
+    """2012p578973's realisation."""
+    return make_realisation(tmp_path / "realisation.json")
+
+
+@pytest.fixture
+def rows(tmp_path: Path, realisation: Path) -> list[dict]:
+    """The slice of an IMDB with two observation stations and a grid station."""
+    imdb = make_imdb(tmp_path / "imdb.duckdb", ["HAZ", "PKGZ", "000a1b2"])
+    assert slice_imdb(imdb, realisation, tmp_path / "slice.parquet") == 2 * 9
+    return read(tmp_path / "slice.parquet")
+
+
+def key(row: dict) -> tuple:
+    """A row's site, record and IM."""
+    return row["site_id"], row["kind"], row["im"], row["period"], row["frequency"]
+
+
+def test_columns_types_and_version(tmp_path: Path, realisation: Path) -> None:
+    imdb = make_imdb(tmp_path / "imdb.duckdb", ["HAZ"])
+    slice_imdb(imdb, realisation, tmp_path / "slice.parquet")
+    assert schema(tmp_path / "slice.parquet") == COLUMNS
+    assert slice_version(tmp_path / "slice.parquet") == str(SLICE_VERSION) == "2"
+
+
+def test_only_observation_stations(rows: list[dict]) -> None:
+    assert {row["site_id"] for row in rows} == {"HAZ", "PKGZ"}
+
+
+def test_rotd50_but_for_what_only_geom_has(rows: list[dict]) -> None:
+    haz = {key(row)[1:]: row for row in rows if row["site_id"] == "HAZ"}
+    assert {k: (r["component"], r["value"]) for k, r in haz.items() if r["kind"] == "simulated"} == {
+        ("simulated", "PGA", None, None): ("rotd50", 0.5),
+        ("simulated", "CAV", None, None): ("geom", 2.0),
+        ("simulated", "pSA", 0.1, None): ("rotd50", pytest.approx(0.4)),
+        ("simulated", "pSA", 1.0, None): ("rotd50", pytest.approx(0.3)),
+        ("simulated", "pSA", 20.0, None): ("rotd50", pytest.approx(0.01)),
+        ("simulated", "EAS", None, 0.5): ("eas", pytest.approx(0.03)),
+        ("simulated", "EAS", None, 2.0): ("eas", pytest.approx(0.02)),
+    }
+
+
+def test_eas_is_fas_on_eas_alone(rows: list[dict]) -> None:
+    eas = [row for row in rows if row["im"] == "EAS"]
+    assert {(r["component"], r["kind"], r["period"], r["sigma"]) for r in eas} == {("eas", "simulated", None, None)}
+    assert all(row["frequency"] is None for row in rows if row["im"] != "EAS")
+
+
+def test_gmm_rows_carry_sigma_and_drop_nulls(rows: list[dict]) -> None:
+    gmm = [row for row in rows if row["site_id"] == "HAZ" and row["kind"] == "gmm"]
+    assert sorted((r["im"], r["period"], r["gmm_key"], r["component"]) for r in gmm) == [
+        ("pSA", 0.1, "NSHM2022", "rotd50"),
+        ("pSA", 1.0, "NSHM2022", "rotd50"),
+    ]
+    assert sorted(r["sigma"] for r in gmm) == [pytest.approx(0.6), pytest.approx(0.7)]
+    assert all(r["sigma"] is None and r["gmm_key"] is None for r in rows if r["kind"] == "simulated")
+
+
+def test_one_row_per_site_record_and_im(rows: list[dict]) -> None:
+    keys = [key(row) for row in rows]
+    assert len(keys) == len(set(keys))
+
+
+def test_metadata_on_every_row(rows: list[dict]) -> None:
+    pkgz = [row for row in rows if row["site_id"] == "PKGZ"]
+    assert {
+        (r["event_id"], r["magnitude"], r["tect_type"], r["hypo_depth"], r["rrup"], r["rjb"], r["vs30"]) for r in pkgz
+    } == {("2012p578973", 5.0, "ACTIVE_SHALLOW", 27.0, 11.0, 9.0, 600.0)}
+
+
+def test_plane_is_the_cmt_nodal_plane(rows: list[dict]) -> None:
+    assert {(round(r["strike"]), r["dip"], r["rake"]) for r in rows} == {(187, 68.0, 169.0)}
+
+
+@pytest.mark.parametrize(
+    ("end", "expected"), [((1.0, 0.0), 0.0), ((0.0, 1.0), 90.0), ((-1.0, 0.0), 180.0), ((0.0, -1.0), 270.0)]
+)
+def test_bearing_is_clockwise_from_north(end: tuple[float, float], expected: float) -> None:
+    assert bearing((0.0, 0.0), end) == pytest.approx(expected)
+
+
+def test_no_observation_stations_gives_an_empty_file(tmp_path: Path, realisation: Path) -> None:
+    imdb = make_imdb(tmp_path / "imdb.duckdb", ["000a1b2"])
+    assert slice_imdb(imdb, realisation, tmp_path / "slice.parquet") == 0
+    assert schema(tmp_path / "slice.parquet") == COLUMNS
+    assert slice_version(tmp_path / "slice.parquet") == "2"
+
+
+def test_refuses_more_than_one_realisation(tmp_path: Path, realisation: Path) -> None:
+    imdb = make_imdb(tmp_path / "imdb.duckdb", ["HAZ"], realisations=2)
+    with pytest.raises(ValueError, match="2 realisations"):
+        slice_imdb(imdb, realisation, tmp_path / "slice.parquet")
+    assert not (tmp_path / "slice.parquet").exists()
+
+
+def test_refuses_another_events_realisation(tmp_path: Path) -> None:
+    imdb = make_imdb(tmp_path / "imdb.duckdb", ["HAZ"])
+    other = make_realisation(tmp_path / "other.json", [(lat + 0.1, lon, depth) for lat, lon, depth in CORNERS])
+    with pytest.raises(ValueError, match="not the IMDB's trace"):
+        slice_imdb(imdb, other, tmp_path / "slice.parquet")
+    assert not (tmp_path / "slice.parquet").exists()

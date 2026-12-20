@@ -1,0 +1,165 @@
+# [= title =]: sets of realisations, the runner container, and the Cylc
+# workflow (flow.cylc) that simulates each set, one cycle per event.
+# Generated from [= _src_path =]; `uvx copier update` pulls template changes.
+#
+[% if purpose == 'validation' %]
+#   just realisation SET EVENT       # one recorded event's realisation, from its GeoNet CMT solution
+[% else %]
+#   just realisation SET RUPTURE     # one NSHM rupture's realisation (NSHMDB: the database)
+[% endif %]
+#   just realisations SET LIST       # every event listed in LIST (one a line, '#' comments), then `events`
+#   just events SET                  # the set's cycle order, SET/events.txt, from its realisations
+#   just check                       # what CI checks: Jinja2, cylc validate, shellcheck, tests
+#   just install SET                 # on the site's login node: cylc vip SET
+#   just site=nesi install SET       # ... on REANNZ rather than the default
+#   just results SET EVENT           # download an event's uploaded results into results/
+#   just build upload                # build the runner container and publish it
+#
+# Each event's SW4 job shape on a site, SET/sw4_<site>.txt, comes from costing
+# the set (the cost-realisations skill): one line an event, in events.txt's
+# order, `<event> <nodes> <memory> <hours>`.
+#
+# Override a setting with `just workflow_version=2027.1.1 build`.
+
+# The Cylc workflow is installed as <name>/<set>.
+name := "[= name =]"
+# The cluster a set is installed on: a site/<site>.cylc.
+site := "[= site =]"
+# ucgmsim-workflow release: the container's, and the realisations'.
+workflow_version := "2026.12.8"
+defaults_version := "26.7.1Hz"
+# Realisations made at once.
+jobs := "8"
+# Results go to <upload_url>/<set>/<event>, containers to <upload_url>/containers.
+upload_url := "[= upload_url =]"
+
+root := justfile_directory()
+sif := root / "container/runner.sif"
+# Every ucgmsim command at the container's pins (container/ucgmsim-packages.txt).
+ucgmsim := "uv run --no-project --python 3.13 --with-requirements " + root / "container/ucgmsim-packages.txt"
+[% if purpose == 'forward' %]
+# The NSHM rupture database the realisations are drawn from.
+nshmdb := env("NSHMDB", root / "scratch/nshmdb.db")
+[% endif %]
+
+[private]
+default:
+    @just --list
+
+# ---------------------------------------------------------- realisations --
+
+# Make the realisations of the events listed in LIST (one a line, '#' comments), then the set's cycle order.
+realisations set list: && (events set)
+    grep -v '^\s*\(#\|$\)' {{ root }}/{{ list }} | xargs -P {{ jobs }} -I{} just realisation {{ set }} {}
+
+[% if purpose == 'validation' %]
+# One event's realisation from GeoNet's CMT, on the classifier's plane; tectonic: crustal, interface, slab or classified.
+realisation set event tectonic="crustal":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ root }}
+    out={{ set }}/{{ event }}/realisation.json
+    log=scratch/realisation_logs/{{ set }}/{{ event }}.log
+    mkdir -p "$(dirname "$out")" "$(dirname "$log")"
+    tect=()
+    [[ "{{ tectonic }}" == classified ]] || tect=(--tectonic-type "{{ tectonic }}")
+    # Each command adds its sections to the file: start from nothing.
+    rm -f "$out"
+    {
+        {{ ucgmsim }} realisation-gen gcmt {{ event }} {{ defaults_version }} "$out" finite-fault \
+            "${tect[@]}" --nodal-plane most_likely
+        {{ ucgmsim }} generate-domain "$out" --solver sw4
+    } &> "$log" || { echo "{{ event }}: failed, see $log" >&2; exit 1; }
+    echo "{{ event }}: {{ tectonic }}, most_likely"
+[% else %]
+# One NSHM rupture's realisation, named for its rupture id in the database.
+realisation set rupture:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ root }}
+    test -f {{ nshmdb }} || { echo "no NSHM database at {{ nshmdb }}: set NSHMDB" >&2; exit 1; }
+    out={{ set }}/{{ rupture }}/realisation.json
+    log=scratch/realisation_logs/{{ set }}/{{ rupture }}.log
+    mkdir -p "$(dirname "$out")" "$(dirname "$log")"
+    # Each command adds its sections to the file: start from nothing.
+    rm -f "$out"
+    {
+        {{ ucgmsim }} realisation-gen nshm-rupture {{ nshmdb }} {{ rupture }} "$out" {{ defaults_version }}
+        {{ ucgmsim }} generate-domain "$out" --solver sw4
+    } &> "$log" || { echo "{{ rupture }}: failed, see $log" >&2; exit 1; }
+    echo "{{ rupture }}"
+[% endif %]
+
+# Write the set's cycle order, SET/events.txt: the events already listed keep their lines (cycle N is line N), new ones are appended, and ones without a realisation are dropped.
+events set:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ root }}/{{ set }}
+    touch events.txt
+    present=$(find . -mindepth 2 -maxdepth 2 -name realisation.json | cut -d/ -f2 | sort)
+    {
+        grep -Fxf <(echo "$present") events.txt || true
+        comm -23 <(echo "$present") <(sort events.txt)
+    } > events.txt.tmp
+    mv events.txt.tmp events.txt
+    echo "{{ set }}: $(wc -l < events.txt) events"
+
+# ----------------------------------------------------------------- flows --
+
+# What CI checks: the flow's Jinja2, every set on every site (cylc validate, shellcheck), and the tests.
+check:
+    uv sync --dev
+    uvx --from shellcheck-py==0.11.0.1 {{ root }}/etc/check_flow.sh
+    uv run --no-sync pytest -q
+
+# Install and play a set on the site, from its login node, as <name>/<set>.
+install set:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ root }}
+    test -s {{ set }}/events.txt || { echo "no {{ set }}/events.txt: run 'just events {{ set }}'" >&2; exit 1; }
+    cmp -s {{ set }}/events.txt <(cut -d' ' -f1 {{ set }}/sw4_{{ site }}.txt 2>/dev/null) || \
+        { echo "{{ set }}/sw4_{{ site }}.txt doesn't give a job shape for each line of events.txt: cost the set first" >&2; exit 1; }
+    sha=$(cut -d' ' -f1 container/runner.sif.sha256)
+    url=$(< container/runner.sif.url)
+    cylc vip . -n {{ name }}/{{ set }} \
+        --set 'NAME="{{ name }}"' --set 'SITE="{{ site }}"' --set 'SET="{{ set }}"' \
+        --set 'UPLOAD_URL="{{ upload_url }}"' \
+        --set "CONTAINER_URL=\"$url\"" --set "CONTAINER_SHA256=\"$sha\""
+
+# Download what an event uploaded (its realisation, station subsets, IMs, movie and logs) into results/SET/EVENT.
+results set event:
+    rclone copy --progress {{ upload_url }}/{{ set }}/{{ event }} {{ root }}/results/{{ set }}/{{ event }}
+
+# ------------------------------------------------------------ container --
+
+# Build container/runner.sif from the workflow-bootstrap image on Docker Hub.
+build:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd {{ root }}/container
+    grep -qx 'ucgmsim-workflow=={{ workflow_version }}' ucgmsim-packages.txt || \
+        { echo "ucgmsim-packages.txt does not pin ucgmsim-workflow=={{ workflow_version }}" >&2; exit 1; }
+    # /tmp may be a tmpfs too small for the sandbox and the squashfs image.
+    export APPTAINER_TMPDIR={{ root }}/scratch/apptainer-tmp
+    mkdir -p "$APPTAINER_TMPDIR"
+    # mksquashfs sizes itself to the machine, not to a memory-limited slice.
+    apptainer build --force --build-arg WORKFLOW_VERSION={{ workflow_version }} \
+        --mksquashfs-args '-mem 2G -processors 4' \
+        runner.sif runner.def 2>&1 | tee apptainer.log
+    sha256sum runner.sif | tee runner.sif.sha256
+
+# Upload the built container and record its share link.
+upload:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    test -f {{ sif }} || { echo "no {{ sif }}; run 'just build' first" >&2; exit 1; }
+    name=runner_v{{ workflow_version }}.sif
+    rclone copyto --progress {{ sif }} {{ upload_url }}/containers/$name
+    link=$(rclone link {{ upload_url }}/containers/$name)
+    # wget needs `dl=1` to get the file rather than the preview page.
+    link=${link/dl=0/dl=1}
+    [[ "$link" == *dl=1* ]] || link="$link&dl=1"
+    echo "$link" > {{ sif }}.url
+    echo "CONTAINER_SHA256=$(cut -d' ' -f1 {{ sif }}.sha256)"
+    echo "CONTAINER_URL=$link"

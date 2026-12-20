@@ -1,0 +1,23 @@
+# Git hooks that run the same checks as CI: ucgmsim/meta-ci-action's
+# lefthook/ci.yml (pinned to v2, like the CI workflow), and the cylc job's
+# etc/check_flow.sh. Set up once per clone:
+#
+#   uv sync --dev
+#   uvx lefthook install
+#
+# Turn shared checks off with `exclude_tags`; add repo-specific hooks under new names.
+remotes:
+  - git_url: https://github.com/ucgmsim/meta-ci-action
+    ref: v2
+    configs:
+      - lefthook/ci.yml
+
+pre-push:
+  commands:
+    # .github/workflows/ci.yml: cylc job. Whole workflow: a setting, a site
+    # file or a script in bin/ can change any task's job script, and a set's
+    # tables must agree with its realisations.
+    cylc-flow:
+      tags: [cylc]
+      glob: "{flow.cylc,site/*,bin/*,etc/*,lib/python/*.py,*/events.txt,*/sw4_*.txt}"
+      run: uvx --from shellcheck-py==0.11.0.1 etc/check_flow.sh

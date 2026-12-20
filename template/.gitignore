@@ -1,0 +1,22 @@
+# Regenerable working files: realisation logs, event lists, build caches. Not
+# `work/`: Cylc refuses to install a source directory with one.
+/scratch/
+# Downloaded results (`just results`).
+/results/
+
+# The built container and its build log (the published image is pinned by
+# container/runner.sif.url and runner.sif.sha256).
+/container/runner.sif
+/container/build/
+/container/apptainer.log
+
+# Python
+__pycache__/
+*.py[oc]
+.venv/
+.ruff_cache/
+.pytest_cache/
+
+# Cylc run artefacts
+log/
+.service/

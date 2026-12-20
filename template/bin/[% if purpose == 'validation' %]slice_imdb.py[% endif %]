@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""The observation stations' IMs of one event's IMDB, as a small Parquet file to compute residuals from.
+
+    slice_imdb.py IMDB REALISATION OUTPUT
+
+IMDB is an event's database from `create-imdb` (ucgmsim/imdb's schema, one
+event and one realisation), 20 MB to 1.8 GB because it holds every grid
+station. REALISATION is the realisation.json the event was simulated from.
+OUTPUT, a zstd-compressed Parquet file of a few MB at most, holds only the
+observation stations (OBSERVATION_STATION_PATTERN, the rule `extract-subset`
+and the IMDB's `sites.is_real` follow) in long format, one row per site,
+record and IM:
+
+    event_id, site_id   VARCHAR
+    kind                VARCHAR   simulated or gmm
+    gmm_key             VARCHAR   the ground motion model; NULL unless gmm
+    component           VARCHAR   rotd50, geom or eas (below)
+    im                  VARCHAR   a scalar IM (PGA, PGV, ...), pSA or EAS
+    period              DOUBLE    pSA's period (s); NULL but for pSA
+    frequency           DOUBLE    EAS's frequency (Hz); NULL but for EAS
+    value               FLOAT     linear, in the IMDB's units (im_units)
+    sigma               FLOAT     ln-space total sigma; NULL unless gmm
+    magnitude           FLOAT     the event's, and
+    tect_type           VARCHAR   its tectonic type,
+    hypo_lat, hypo_lon, hypo_depth   FLOAT   its realisation's hypocentre,
+    rrup, rjb           FLOAT     the site's distances to the rupture (km),
+    lat, lon, vs30, z1p0, z2p5   FLOAT   the site, as the IMDB has them,
+    strike, dip, rake   FLOAT     and the simulated fault plane (degrees)
+
+Each scalar IM and pSA is its rotd50 value where the IMDB has one, and
+otherwise its geom value: the IMDB leaves CAV, AI and the significant
+durations NULL on rotd components, so those come from geom, the rest from
+rotd50. EAS is the IMDB's FAS on its eas component (the effective amplitude
+spectrum) at every frequency the IMDB has, which stop at the simulation's
+Nyquist frequency, so differ between events. A NULL value is no row (the
+GMM's pSA beyond 10 s, say). An event with no observation station gives a
+file with these columns and no rows.
+
+The plane is in Aki and Richards' convention, as GeoNet's CMT nodal planes:
+dip and rake are the IMDB's (`events.dip`, `realisations.rake`, which
+`im-calc` averages over a multi-fault rupture's moment), but the IMDB has no
+strike (`create-imdb` leaves `events.dip_dir` NULL, and `events.trace_wkt` is
+normalised, so its direction is lost), so strike is the true bearing from the
+realisation's first top corner to its second, as source_modelling's
+Plane.strike, the dip direction to its right. The realisation must have one
+plane, the one whose top edge is the IMDB's trace.
+
+The file's key-value metadata has `slice_version` (SLICE_VERSION), which
+version 1, without EAS or the plane, did not have.
+
+The file is written beside OUTPUT and moved into place, as create-imdb does,
+so a reader never meets half of one. It needs only DuckDB (1.5 or later), so
+it runs in the runner container and in this repository's environment.
+"""
+
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+import duckdb
+
+SLICE_VERSION = 2
+"""The slice's version, in its Parquet metadata as `slice_version`; version 1 has none."""
+
+OBSERVATION_STATION_PATTERN = r"^\w{3,4}$"
+"""Observation stations' names: three or four characters (workflow.sites)."""
+
+COMPONENTS = ("rotd50", "geom")
+"""Where each scalar IM and pSA is taken from, first choice first."""
+
+EAS_COMPONENT = "eas"
+"""Where EAS is taken from: FAS's effective amplitude spectrum."""
+
+TRACE_TOLERANCE = 1e-5
+"""How far (degrees) the IMDB's trace may be from the realisation's top corners: its WKT has 6 decimals."""
+
+COLUMNS = {
+    "event_id": "VARCHAR",
+    "site_id": "VARCHAR",
+    "kind": "VARCHAR",
+    "gmm_key": "VARCHAR",
+    "component": "VARCHAR",
+    "im": "VARCHAR",
+    "period": "DOUBLE",
+    "frequency": "DOUBLE",
+    "value": "FLOAT",
+    "sigma": "FLOAT",
+    "magnitude": "FLOAT",
+    "tect_type": "VARCHAR",
+    "hypo_lat": "FLOAT",
+    "hypo_lon": "FLOAT",
+    "hypo_depth": "FLOAT",
+    "rrup": "FLOAT",
+    "rjb": "FLOAT",
+    "lat": "FLOAT",
+    "lon": "FLOAT",
+    "vs30": "FLOAT",
+    "z1p0": "FLOAT",
+    "z2p5": "FLOAT",
+    "strike": "FLOAT",
+    "dip": "FLOAT",
+    "rake": "FLOAT",
+}
+"""The slice's columns and their types, in order."""
+
+
+def scalar_ims(con: duckdb.DuckDBPyConnection) -> list[str]:
+    """The IMDB's scalar IMs: the scalars_ims columns with a sigma beside them.
+
+    Parameters
+    ----------
+    con : duckdb.DuckDBPyConnection
+        A connection to the IMDB.
+
+    Returns
+    -------
+    list[str]
+        The scalar IMs, in the table's order.
+    """
+    columns = [
+        name
+        for (name,) in con.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = 'scalars_ims' "
+            "ORDER BY ordinal_position"
+        ).fetchall()
+    ]
+    return [name for name in columns if f"{name}_sigma" in columns]
+
+
+def bearing(start: tuple[float, float], end: tuple[float, float]) -> float:
+    """The initial true bearing of the great circle from one point to another.
+
+    Parameters
+    ----------
+    start, end : tuple[float, float]
+        The points, as (latitude, longitude) in degrees.
+
+    Returns
+    -------
+    float
+        The bearing, in degrees clockwise from north, in [0, 360).
+    """
+    (lat1, lon1), (lat2, lon2) = (map(math.radians, point) for point in (start, end))
+    east = math.sin(lon2 - lon1) * math.cos(lat2)
+    north = math.cos(lat1) * math.sin(lat2) - math.sin(lat1) * math.cos(lat2) * math.cos(lon2 - lon1)
+    return math.degrees(math.atan2(east, north)) % 360
+
+
+def strike(realisation: dict, trace_wkt: str) -> float:
+    """The strike of a realisation's one plane, checked against the IMDB's trace.
+
+    Parameters
+    ----------
+    realisation : dict
+        The realisation.json, parsed.
+    trace_wkt : str
+        The IMDB's `events.trace_wkt`: the plane's top edge, as (longitude
+        latitude) pairs in either order.
+
+    Returns
+    -------
+    float
+        The true bearing (degrees) from the plane's first top corner to its
+        second: source_modelling's Plane.strike.
+
+    Raises
+    ------
+    ValueError
+        If the realisation has other than one plane, or its top edge is not
+        the IMDB's trace: it is not the realisation the IMDB was built from.
+    """
+    geometries = list(realisation["sources"]["source_geometries"].values())
+    corners = [(corner["latitude"], corner["longitude"]) for geometry in geometries for corner in geometry["corners"]]
+    if len(corners) != 4:
+        raise ValueError(f"the realisation has {len(geometries)} sources and {len(corners)} corners, not one plane")
+    top = corners[:2]
+    trace = [(float(lat), float(lon)) for lon, lat in re.findall(r"(-?[\d.]+) (-?[\d.]+)", trace_wkt)]
+    # The trace is normalised: its ends may be either way round.
+    if len(trace) != 2 or not any(
+        all(math.dist(a, b) <= TRACE_TOLERANCE for a, b in zip(ends, trace, strict=True)) for ends in (top, top[::-1])
+    ):
+        raise ValueError(f"the realisation's top edge {top} is not the IMDB's trace {trace_wkt}")
+    return bearing(*top)
+
+
+def slice_query(ims: list[str], strike: float) -> str:
+    """The query selecting the slice's rows from an IMDB.
+
+    Parameters
+    ----------
+    ims : list[str]
+        The IMDB's scalar IMs.
+    strike : float
+        The plane's strike (degrees), which the IMDB does not have.
+
+    Returns
+    -------
+    str
+        A SELECT of the slice's columns (COLUMNS).
+    """
+    components = ", ".join(f"'{component}'" for component in (*COMPONENTS, EAS_COMPONENT))
+    # Each record's scalars as (im, value, sigma) rows: a list of structs
+    # unnested, which DuckDB 1.5 and 2 read alike (their UNPIVOTs differ).
+    scalars = ", ".join(f"{{'im': '{im}', 'value': \"{im}\", 'sigma': \"{im}_sigma\"}}" for im in ims)
+    ranks = " ".join(f"WHEN '{component}' THEN {rank}" for rank, component in enumerate(COMPONENTS))
+    columns = ", ".join(f"CAST({name} AS {dtype}) AS {name}" for name, dtype in COLUMNS.items())
+    return f"""
+    WITH
+    site AS (
+        SELECT site_int_id, site_id, lat, lon, vs30, z1p0, z2p5, rrup, rjb
+        FROM sites LEFT JOIN site_event USING (site_int_id)
+        WHERE regexp_matches(site_id, '{OBSERVATION_STATION_PATTERN}')
+    ),
+    record AS (
+        SELECT record_int_id, site_int_id, CAST(kind AS VARCHAR) AS kind, gmm_key, component
+        FROM records JOIN site USING (site_int_id)
+        WHERE component IN ({components}) AND kind IN ('simulated', 'gmm')
+    ),
+    -- Scalars and pSA from rotd50 or geom, EAS from eas alone.
+    response AS (SELECT record_int_id FROM record WHERE component <> '{EAS_COMPONENT}'),
+    spectrum AS (SELECT record_int_id FROM record WHERE component = '{EAS_COMPONENT}'),
+    scalar AS (
+        SELECT record_int_id, unnest([{scalars}], recursive := true)
+        FROM scalars_ims SEMI JOIN response USING (record_int_id)
+    ),
+    im AS (
+        SELECT record_int_id, im, CAST(NULL AS DOUBLE) AS period, CAST(NULL AS DOUBLE) AS frequency, value, sigma
+        FROM scalar
+        UNION ALL
+        SELECT record_int_id, 'pSA', period, NULL, pSA[period_index], pSA_sigma[period_index]
+        FROM psa_ims SEMI JOIN response USING (record_int_id) CROSS JOIN periods
+        UNION ALL
+        SELECT record_int_id, 'EAS', NULL, frequency, FAS[freq_index], FAS_sigma[freq_index]
+        FROM fas_ims SEMI JOIN spectrum USING (record_int_id) CROSS JOIN frequencies
+    )
+    SELECT {columns}
+    FROM im
+    JOIN record USING (record_int_id)
+    JOIN site USING (site_int_id)
+    CROSS JOIN (
+        SELECT event_id, events.magnitude, CAST(tect_type AS VARCHAR) AS tect_type, hypo_lat, hypo_lon, hypo_depth,
+            {strike!r} AS strike, dip, rake
+        FROM events JOIN realisations USING (event_int_id)
+    )
+    WHERE value IS NOT NULL
+    QUALIFY row_number() OVER (
+        PARTITION BY site_id, kind, gmm_key, im, period, frequency ORDER BY CASE component {ranks} END
+    ) = 1
+    ORDER BY site_id, kind, gmm_key, im, period, frequency
+    """
+
+
+def slice_imdb(imdb: Path, realisation: Path, output: Path) -> int:
+    """Write an IMDB's slice.
+
+    Parameters
+    ----------
+    imdb : Path
+        The event's IMDB.
+    realisation : Path
+        The realisation.json the event was simulated from, for its strike.
+    output : Path
+        The Parquet file to write. Replaced if it exists.
+
+    Returns
+    -------
+    int
+        The number of rows written.
+
+    Raises
+    ------
+    ValueError
+        If the IMDB holds other than one event and one realisation (the slice
+        has no column to tell them apart), or the realisation is not its.
+    """
+    partial = output.with_name(output.name + ".partial")
+    partial.unlink(missing_ok=True)
+    with duckdb.connect(str(imdb), read_only=True) as con:
+        (events, realisations), *_ = con.execute(
+            "SELECT (SELECT count(*) FROM events), (SELECT count(*) FROM realisations)"
+        ).fetchall()
+        if (events, realisations) != (1, 1):
+            raise ValueError(f"{imdb} holds {events} events and {realisations} realisations, not one of each")
+        ((trace_wkt,),) = con.execute("SELECT trace_wkt FROM events").fetchall()
+        query = slice_query(scalar_ims(con), strike(json.loads(realisation.read_text()), trace_wkt))
+        con.execute(
+            f"COPY ({query}) TO '{partial}' "
+            f"(FORMAT parquet, COMPRESSION zstd, KV_METADATA {{slice_version: '{SLICE_VERSION}'}})"
+        )
+        ((rows,),) = con.execute("SELECT count(*) FROM read_parquet($1)", [str(partial)]).fetchall()
+    partial.replace(output)
+    return rows
+
+
+def main() -> None:
+    """Slice the IMDB in sys.argv[1], with the realisation in sys.argv[2], into sys.argv[3]."""
+    if len(sys.argv) != 4:
+        sys.exit(__doc__.split("\n\n")[1])
+    output = Path(sys.argv[3])
+    rows = slice_imdb(Path(sys.argv[1]), Path(sys.argv[2]), output)
+    print(f"{output}: {rows} rows, {output.stat().st_size} bytes")
+
+
+if __name__ == "__main__":
+    main()

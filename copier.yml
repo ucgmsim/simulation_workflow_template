@@ -1,0 +1,64 @@
+# Simulation campaign template: sets of realisations -> one Cylc workflow, one cycle per event (SW4, HF, broadband, IMs).
+#   uvx copier copy gh:ucgmsim/simulation_workflow_template ~/src/<name>
+#   uvx copier update            # pull later template improvements into a campaign
+_subdirectory: template
+_answers_file: .copier-answers.yml
+# Cylc and just both write {{ }} and {% %}, so the template's own Jinja2 uses
+# other marks: [= value =], [% statement %] and <#-- comment --#>. Only files
+# ending .jinja are rendered at all.
+_envops:
+  block_start_string: "[%"
+  block_end_string: "%]"
+  variable_start_string: "[="
+  variable_end_string: "=]"
+  comment_start_string: "<#--"
+  comment_end_string: "--#>"
+  trim_blocks: true
+  keep_trailing_newline: true
+_skip_if_exists:
+  - README.md
+  - container/runner.sif.url # each campaign publishes and pins its own runner
+  - container/runner.sif.sha256
+  - container/ucgmsim-packages.txt
+
+title:
+  type: str
+  help: What the campaign simulates, as a title (e.g. "Hikurangi interface scenarios")
+name:
+  type: str
+  help: Short name, for the Cylc workflow (<name>/<set>) and the Python project
+  default: "[= title | lower | replace(' ', '_') | replace('-', '_') =]"
+  validator: "[% if not name | regex_search('^[a-z][a-z0-9_]*$') %]lower case letters, digits and underscores[% endif %]"
+purpose:
+  type: str
+  help: What the realisations are
+  choices:
+    Validation, recorded events from GeoNet CMT solutions, with slices for residuals: validation
+    Forward simulation, NSHM ruptures or scenarios: forward
+  default: validation
+site:
+  type: str
+  help: The cluster `just install` uses unless told otherwise
+  choices:
+    ESNZ Cascade (PBS): cascade
+    REANNZ Mahuika (Slurm): nesi
+  default: cascade
+cascade_project:
+  type: str
+  help: Cascade project the jobs are charged to, and whose scratch holds the shared stores
+  default: uoc40001
+cascade_user:
+  type: str
+  help: Cascade user whose scratch holds spack, the containers, NZCVM releases and SW4 builds (/uoc/project/<project>/scratch/<user>)
+nesi_project:
+  type: str
+  help: REANNZ project the jobs are charged to
+  default: nesi00213
+nesi_user:
+  type: str
+  help: REANNZ user whose nobackup holds the containers, NZCVM releases and SW4 builds (/nesi/nobackup/<project>/<user>)
+  default: "[= cascade_user =]"
+upload_url:
+  type: str
+  help: rclone destination for results (<it>/<set>/<event>) and containers
+  default: "dropbox:/QuakeCoRE/[= name =]"

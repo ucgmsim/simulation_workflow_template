@@ -1,0 +1,23 @@
+# Every ucgmsim package the runner uses, pinned to the releases that resolve
+# with ucgmsim-workflow 2026.12.8 (`uv pip compile`, Python 3.13, 18 Dec 2026,
+# after source-modelling 2026.12.4): the latest release of each on that day.
+# %post installs these in one pip call; %test fails if any installed version
+# differs.
+ucgmsim-workflow==2026.12.8
+hf-simulation==2026.12.1
+im-calculation==2026.12.2
+nshmdb==2026.12.3
+nzcvm==2026.12.6
+qcore-utils==2026.11.1
+region-geo==2026.12.3
+rupture-generator==2026.12.2
+shake-movie==2026.12.2
+site-calculation==2026.12.1
+source-modelling==2026.12.4
+ucgmsim-gmm==2026.11.1
+ucgmsim-imdb==2026.12.2
+ucgmsim-srf==2026.11.1
+velocity-modelling==2026.10.2
+# Not ucgmsim, but pinned: zfpy 1.0.1.post0 (the latest on PyPI) has a version
+# string numcodecs cannot parse, and every import of zarr then fails.
+zfpy==1.0.1

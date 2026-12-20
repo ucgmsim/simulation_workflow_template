@@ -1,0 +1,14 @@
+# The platforms flow.cylc's sites run on: `cascade` (site/cascade.cylc) and
+# `mahuika` (site/nesi.cylc). Copy the one for the cluster into
+# ~/.cylc/flow/global.cylc on its login node. CI validates against this file,
+# so the tasks get the directives they would on the clusters.
+[platforms]
+    [[cascade]]
+        # The scheduler runs on the login node and submits to PBS directly.
+        hosts = localhost
+        job runner = pbs
+        install target = localhost
+    [[mahuika]]
+        hosts = localhost
+        job runner = slurm
+        install target = localhost

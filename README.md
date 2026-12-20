@@ -1,104 +1,41 @@
 # Simulation workflow template
 
-This repo is a simulation workflow template. Use this as a starting point for
-your own simulations by setting this repository as the template repository
-in the new repository flow on GitHub.
+A [copier](https://copier.readthedocs.io) template for a ground-motion
+simulation campaign: sets of realisations, and one Cylc workflow that runs a
+set with one cycle per event (rupture generator, SW4 with topography,
+hf-simulation, broadband, intensity measures, IMDB, shake movie, upload).
+Taken from ucgmsim/unified_validation_workflow.
 
-## Simulation folder structure
+    uvx copier copy gh:ucgmsim/simulation_workflow_template ~/src/<name>
+    cd ~/src/<name> && git init && uv sync --dev && just check
 
-```
-flow
-├── bin
-│   └── estimate_job_size
-├── events.json
-├── flow.cylc
-├── lib
-│   └── python
-│       └── load_data.py
-└── stations
-    ├── stations.vs30
-    └── stations_input.ll
-```
+and later, to pull template changes into a campaign:
 
-The flow folder contains the actual workflow. The files contained in the directory are, roughly:
+    uvx copier update
 
-1. `estimate_job_size`, an awk script that estimates job size. Prints "small", "medium", "large" or "x-large" depending the simulation volume. Accepts an e3d.par file.
-2. `events.json`, a json array of events to run.
-3. `flow.cylc`, the workflow definition file.
-4. `lib/python/load_data.py`, tiny helper function to load json data.
-5. `stations/stations.vs30` and `stations.ll`, global station file. Used to generate station outputs for individual simulations.
+It asks for a title, a short name, the purpose (validation of recorded
+events, or forward simulation of NSHM ruptures), the default site, each
+site's project and user, and where results are uploaded. The purpose decides how `just realisation` builds a
+realisation and whether the flow writes residual slices.
 
-## Simulation workflow graph
+## What a campaign gets
 
-```mermaid
-flowchart TD
-    %% Core simulation creation
-    A[create_simulation_directories] --> B(generate_velocity_model *event*)
-    A --> C(generate_station_coordinates *event*)
-    A --> D(realisation_to_srf *event*)
+- `justfile`: `realisation`, `realisations`, `events`, `check`, `install`,
+  `results`, `build`, `upload`.
+- `flow.cylc` with substitution-only Jinja2, `site/cascade.cylc` and
+  `site/nesi.cylc`, the `event_slot` xtrigger, and the checks CI runs
+  (`etc/`, `tests/`).
+- `example/`: a set of one small event, so `just check` passes on a fresh
+  copy and `just install example` tries a site.
+- A `uv` project (`package = false`), lefthook hooks and ucgmsim's shared CI.
 
-    %% emod3d concurrency limit
-    E[cleanup_emod3d *event-runahead*] --> B
+Costing is not here. A set's SW4 job shapes (`<set>/sw4_<site>.txt`) come from
+the cost-realisations skill.
 
-    %% Velocity model chain
-    B --> F(create_e3d_par *event*)
-    F --> G(estimate *event*)
+## Working on the template
 
-    %% Conditional estimates
-    G -- small? --> H(emod3d_small *event*)
-    G -- medium? --> I(emod3d_medium *event*)
-    G -- large? --> J(emod3d_large *event*)
-    G -- x_large? --> K(emod3d_x_large *event*)
+`template/` is what gets copied. Cylc and just both write `{{ }}` and
+`{% %}`, so the template's own Jinja2 uses `[= value =]` and
+`[% statement %]`, and only files ending `.jinja` are rendered.
 
-    %% Merge results
-    H --> L(lf_to_xarray *event*)
-    I --> L
-    J --> L
-    K --> L
-    L --> E
-    L --> M(bb_sim *event*)
-    M --> N(im_calc *event*)
-    N --> O(upload_results *event*)
-
-    %% Station coordinates paths
-    C --> F
-    C --> P(hf_sim *event*) --> M
-
-    %% Realisation paths
-    D --> Q(generate_stoch *event*) --> P
-    D --> F
-```
-
-| Stage                         | Event Parameter    | Description                                                                                                                                                |
-| ----------------------------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| bb_sim                        | event              | Performs broadband simulation.                                                                                                                             |
-| cleanup_emod3d                | event-{{runahead}} | Cleans up EMOD3D run files after successful EMOD3D run. The `event-{{runahead}}` parameter implies that **at most {{runhead}} events** can be run at once. |
-| create_e3d_par                | event              | Creates EMOD3D parameters file.                                                                                                                            |
-| create_simulation_directories | event              | Unpacks realisation tarball into `$CYLC_WORKFLOW_DIRECTORY`.                                                                                               |
-| emod3d_large                  | event              | EMOD3D large job pathway.                                                                                                                                  |
-| emod3d_medium                 | event              | EMOD3D medium job pathway.                                                                                                                                 |
-| emod3d_small                  | event              | EMOD3D small job pathway.                                                                                                                                  |
-| emod3d_x_large                | event              | EMOD3D x-large job pathway.                                                                                                                                |
-| estimate                      | event              | Estimates job size for EMOD3D based on simulation volume.                                                                                                  |
-| generate_station_coordinates  | event              | Generates station coordinates from global station file.                                                                                                    |
-| generate_stoch                | event              | Generates stochastic input file for high-frequency simulation.                                                                                             |
-| generate_velocity_model       | event              | Generates a velocity model.                                                                                                                                |
-| hf_sim                        | event              | Performs high-frequency simulation.                                                                                                                        |
-| im_calc                       | event              | Performs intensity measure calculations.                                                                                                                   |
-| lf_to_xarray                  | event              | Converts EMOD3D outputs into xyts + waveform files.                                                                                                        |
-| realisation_to_srf            | event              | Produces SRF.                                                                                                                                              |
-| upload_results                | event              | Uploads results.                                                                                                                                           |
-
-### Workflow queues
-
-To avoid overwhelming HPCs the workflow has internal queues that buffer the number of simultaneous jobs submitted in each category.
-
-| Queue      | Jobs                                                                                            | Limit |
-| ---------- | ----------------------------------------------------------------------------------------------- | ----: |
-| rclone     | upload_results                                                                                  |     1 |
-| large_job  | emod3d_large                                                                                    |     4 |
-| medium_job | emod3d_medium                                                                                   |     4 |
-| small_job  | emod3d_small                                                                                    |     4 |
-| throttle   | create_e3d_par, bb_sim, im_calc, realisation_to_srf, generate_station_coordinates, lf_to_xarray |     3 |
-| hf         | generate_stoch, hf_sim                                                                          |     5 |
-| vm         | generate_velocity_model                                                                         |     5 |
+    just test        # render both purposes and run each one's `just check`

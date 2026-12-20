@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  # ruff, ty, pytest, deptry and npdlint, as every ucgmsim repository runs them.
+  ci:
+    uses: ucgmsim/meta-ci-action/.github/workflows/ci.yml@v2
+    with:
+      python-version: "3.14"
+      # [tool.pytest.ini_options] testpaths, with its pythonpath.
+      pytest-paths: ""
+
+  # flow.cylc: its Jinja2 is substitutions only (etc/check_jinja.py); then for
+  # every set on every site, the set's tables agree with its realisations,
+  # cylc validate passes and every task's job script passes shellcheck.
+  cylc:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - run: uv sync --dev
+      # shellcheck pinned, rather than the runner's, so CI and the pre-push
+      # hook (lefthook.yml) agree.
+      - run: uvx --from shellcheck-py==0.11.0.1 etc/check_flow.sh

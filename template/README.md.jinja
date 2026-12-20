@@ -1,0 +1,83 @@
+# [= title =]
+
+[% if purpose == 'validation' %]
+Simulations of recorded New Zealand earthquakes, for comparison with their
+recordings.
+[% else %]
+Forward simulations of New Zealand rupture scenarios.
+[% endif %]
+One Cylc workflow runs a set of events, one cycle per event: the
+rupture generator, SW4 with topography, hf-simulation, broadband, intensity
+measures and a shake movie, then upload and cleanup. It runs on ESNZ's Cascade
+or REANNZ's Mahuika.
+
+Generated from [= _src_path =]. `uvx copier update` pulls later template
+changes into this repository.
+
+## Layout
+
+- `<set>/`: a set, what one workflow runs. It holds
+  `<event>/realisation.json` for each event, `events.txt` (the cycle order:
+  cycle N is line N) and `sw4_<site>.txt` (each event's SW4 job shape on that
+  site, `<event> <nodes> <memory> <hours>`, in the same order). `example/` is
+  a set of one small event, for trying the flow on a site.
+- `flow.cylc`: the workflow, shared by every set and site. Its Jinja2 is
+  substitutions only. Its pins (NZCVM release, SW4 commit) and limits
+  (events in flight, SW4 jobs submitted) are `set` at the top.
+- `site/<site>.cylc`: everything that differs between clusters: platforms,
+  directives, the SW4 launch and accounting, the project charged and the
+  user whose scratch holds the shared stores.
+- `bin/`, `lib/python/`: what the flow runs, installed with it. The site
+  table (every station's location and site parameters) is fetched from
+  Dropbox with rclone (`SITES_URL` in `flow.cylc`).
+- `container/`: the runner container's definition and pins, and the
+  published image's link and checksum.
+- `etc/`: the flow checks and the platforms they validate against.
+- `justfile`: every task. Run `just` to list them. Its settings (`name`,
+  `site`, `upload_url`, `workflow_version`) are at the top.
+
+## A new set
+
+    just realisations SET LIST       # LIST: one event a line
+    just events SET                  # (run by the above) SET/events.txt
+
+Then cost the set to get its job shapes, `SET/sw4_<site>.txt`, and check:
+
+    just check
+
+Once a set has started, only append to `events.txt`: cycle N is line N.
+
+## Running
+
+On the cluster's login node, with the site's platform copied from
+`etc/global.cylc.example` into `~/.cylc/flow/global.cylc`:
+
+    just install SET
+    just site=nesi install SET       # on a site other than the default
+
+Results go to `[= upload_url =]/<set>/<event>`, and every event's intensity
+measures to `<set>/imdb/event_id=<event>/imdb.duckdb`, which DuckDB reads as
+one table:
+
+```sql
+SELECT * FROM read_duckdb('<set>/imdb/*/imdb.duckdb', table_name = 'records',
+                          hive_partitioning = true);
+```
+[% if purpose == 'validation' %]
+
+For residuals, read each event's slice instead,
+`<set>/slices/event_id=<event>/slice.parquet` (`bin/slice_imdb.py`): the
+observation stations only, in long format, with the GMM estimates and the
+event's and site's metadata on every row.
+[% endif %]
+
+## Checks
+
+    just check
+
+This is what CI runs. `etc/check_jinja.py` refuses any Jinja2 in `flow.cylc`
+or `site/*.cylc` beyond `set`, `include` and plain substitutions. For every
+set on every site, it checks that the set's tables match its realisations,
+runs `cylc validate`, and shellchecks every task's job script as the scheduler
+would write it (`etc/check_flow.sh`). It also runs the tests. To run the same
+checks before each push, set up the hooks with `uvx lefthook install`.

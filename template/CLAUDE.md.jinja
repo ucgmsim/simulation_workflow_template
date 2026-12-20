@@ -1,0 +1,27 @@
+# [= title =]
+
+A simulation campaign from [= _src_path =]: sets of realisations and one
+Cylc workflow that runs a set, one cycle per event. README.md has the layout.
+Every task has a `just` recipe; run `just` to list them.
+
+## Rules
+
+- **Jinja2 in `flow.cylc` and `site/*.cylc` is substitution only** (`set`,
+  `include`, `{{ value }}`): the flow should read as the jobs it runs.
+  `etc/check_jinja.py` fails anything else. What differs between clusters
+  goes in `site/<site>.cylc`; what differs between installs is passed with
+  `--set` by `just install`.
+- **Keep the sites in step.** A task added to the flow gets resources in
+  every site file, and each site defines the same shell functions
+  (`tests/test_flow.py`).
+- **Cycle N is line N of `<set>/events.txt`.** Once a set has started, only
+  append to it. `just events SET` keeps existing lines in place.
+- **Job shapes come from costing**, not guesses: use the cost-realisations
+  skill to write `<set>/sw4_<site>.txt`.
+- **One pin for a campaign.** The container, NZCVM release and SW4 commit
+  stay fixed once a set has started; `container/ucgmsim-packages.txt` and
+  `workflow_version` in the justfile must agree.
+- **The realisation is written by one task at a time.** Tasks that run
+  beside each other read their own copy (see the graph's comment).
+- Run `just check` before installing or pushing.
+- Template-wide fixes belong in the template, then `uvx copier update` here.

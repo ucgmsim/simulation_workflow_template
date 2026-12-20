@@ -1,0 +1,57 @@
+[project]
+name = "[= name | replace('_', '-') =]"
+version = "0.1.0"
+description = "[= title =]: realisations and the Cylc workflow that simulates them."
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "cylc-flow>=8.6.5",
+[% if purpose == 'validation' %]
+    # bin/slice_imdb.py, which also runs in the runner container.
+    "duckdb>=1.5",
+[% endif %]
+]
+
+[tool.uv]
+package = false
+
+[dependency-groups]
+dev = [
+    "deptry>=0.25.1",
+    "pytest>=8",
+    "ruff>=0.17.1",
+    "ty>=0.0.88",
+]
+
+[tool.pytest.ini_options]
+# The scripts are run as files, not installed: import them from where they are.
+pythonpath = ["etc", "lib/python", "bin"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ty.environment]
+extra-paths = ["etc", "lib/python", "bin"]
+
+[tool.ty.analysis]
+# Installed only where `just` runs them (uv run --with-requirements
+# container/ucgmsim-packages.txt) and in the runner container.
+allowed-unresolved-imports = ["workflow.**", "velocity_modelling.**", "numpy", "shapely", "pyproj", "zarr"]
+
+[tool.deptry]
+known_first_party = ["check_jinja", "event_slot", "nzcvm_release", "slice_imdb"]
+
+[tool.deptry.package_module_name_map]
+# cylc-flow is imported as cylc.
+cylc-flow = "cylc"
+
+[tool.deptry.per_rule_ignores]
+# As for ty: the container's packages (container/ucgmsim-packages.txt).
+DEP001 = ["workflow", "velocity_modelling", "numpy", "shapely", "pyproj", "zarr"]
+
+[tool.npdlint]
+include = ["etc/check_jinja.py", "bin/nzcvm_release.py"[% if purpose == 'validation' %], "bin/slice_imdb.py"[% endif %]]
+
+[tool.numpydoc_validation]
+checks = ["GL05", "GL08", "GL10", "PR01", "PR02", "PR03", "PR04", "PR05", "PR06", "PR07", "RT01", "RT02", "RT03", "RT04", "YD01"]

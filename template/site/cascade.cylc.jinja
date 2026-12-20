@@ -1,0 +1,147 @@
+{#- ----------------------------------------------------------------------------
+    ESNZ's Cascade (PBS Pro), included by flow.cylc with SITE="cascade".
+
+    The `cascade` platform (etc/global.cylc.example) submits to PBS. Compute
+    nodes have no internet, so the downloads, uploads and the SW4 build run
+    on the login node (localhost). Nodes have 192 physical cores (PBS's ncpus
+    counts both SMT threads, 384) and 700 GB. From topography_runs'
+    `cascade` site, where the 1 Hz topography campaign ran.
+
+    Keep in step with site/nesi.cylc: the same tasks get resources, and the
+    same functions (sw4_launch, sw4_broadcast, sw4_job_queued,
+    sw4_accounting) are defined (tests/test_flow.py checks).
+---------------------------------------------------------------------------- #}
+[runtime]
+    [[root]]
+        platform = cascade
+        # apptainer and rclone from the spack environment SW4's MPI is in.
+        init-script = """
+        # shellcheck source=/dev/null
+        . /uoc/project/[= cascade_project =]/scratch/[= cascade_user =]/spack/share/spack/setup-env.sh
+        spack env activate sw4
+        spack load apptainer
+        """
+        [[[environment]]]
+            CONTAINER_DIR = /uoc/project/[= cascade_project =]/scratch/[= cascade_user =]/containers
+            NZCVM_STORE = /uoc/project/[= cascade_project =]/scratch/[= cascade_user =]/nzcvm_releases
+            # The compute nodes have no internet: shake-movie looks up no date or place.
+            SHAKE_MOVIE_OFFLINE = 1
+        [[[directives]]]
+            # The project the jobs are charged to; without it PBS files them
+            # under the user name.
+            -P = [= cascade_project =]
+
+    [[NETWORK]]
+        platform = localhost
+
+    [[build_sw4]]
+        # Spack fetches sources, so on the login node, with 16 cores to spare
+        # the other users. Deactivating the env that supplied MPI keeps
+        # build_sw4.sh's private spack from taking it as the active one.
+        platform = localhost
+        pre-script = """
+        spack load intel-oneapi-mpi
+        spack load intel-oneapi-compilers
+        spack env deactivate
+        """
+        [[[environment]]]
+            SW4_ROOT = /uoc/project/[= cascade_project =]/scratch/[= cascade_user =]/sw4-build
+            SW4_COMPILER = intel-oneapi-compilers@2026.0.0
+            # +zfp: the surface movie frames (three series every 0.1 s, the
+            # 26.7.1Hz defaults) are ZFP-compressed, about 7x smaller: some
+            # 40-430 GB an event uncompressed. The topography runs built here
+            # without it. Spack builds zfp and h5z-zfp, which SW4 links.
+            SW4_VARIANTS = sw4_target=cascade precision=single +zfp
+            SW4_BUILD_JOBS = 16
+            # oneAPI MPI's install root: install.sh would take mpicc's bin/..,
+            # one component too deep.
+            SW4_MPI_PREFIX = /uoc/project/[= cascade_project =]/scratch/[= cascade_user =]/spack/opt/spack/linux-zen4/intel-oneapi-mpi-2021.18.0-z64ssvypzd5hvtf6ea7d6bhxfzr5x3jg
+
+    [[size_sw4]]
+        # Whole nodes, 48 ranks of 4 threads each; memory is GB a node.
+        pre-script = """
+        sw4_broadcast() {
+            cylc broadcast "$CYLC_WORKFLOW_ID" -p "$CYLC_TASK_CYCLE_POINT" -n sw4 \
+                -s "[directives]-l=select=$1:ncpus=384:mpiprocs=48:ompthreads=4:mem=${2}gb,place=scatter:excl" \
+                -s "[environment]TOTAL_RANKS=$(($1 * 48))" \
+                -s "execution time limit=PT${3}H"
+        }
+        """
+
+    [[sw4]]
+        pre-script = """
+        spack load intel-oneapi-mpi
+        spack load intel-oneapi-compilers
+        sw4_launch() {
+            # SW4 is built on the login node, whose libgcc_s needs a glibc the
+            # compute nodes lack; SW4 links it by RPATH, so the node's own
+            # (same ABI) is preloaded, and mpirun passes it to every rank.
+            export LD_PRELOAD=/lib64/libgcc_s.so.1
+            mpirun -n "$TOTAL_RANKS" -ppn "$RANKS_PER_NODE" "$@"
+        }
+        """
+        [[[directives]]]
+            # A placeholder: size_sw4 broadcasts the event's. No -q: PBS's
+            # default, shortq (high_mem_shortq has only 4 nodes).
+            -l = select=1:ncpus=384:mpiprocs=48:ompthreads=4:mem=600gb,place=scatter:excl
+        [[[environment]]]
+            RANKS_PER_NODE = 48
+            TOTAL_RANKS = 48
+            I_MPI_PIN = 1
+            I_MPI_PIN_DOMAIN = 4:compact
+            I_MPI_DEBUG = 4
+
+    [[record_sw4]]
+        pre-script = """
+        sw4_job_queued() { qstat "$1" 2>/dev/null | grep -q " [QR] "; }
+        sw4_accounting() { qstat -fx "$1" > "$CYLC_TASK_LOG_DIR/qstat.txt"; }
+        """
+
+    # Part-node jobs: cores (ncpus) and memory.
+    [[generate_rupture]]
+        [[[directives]]]
+            -l = select=1:ncpus=2:mem=16gb
+    [[rupture_to_srf]]
+        # The Mw 8.15 slab scenario went over 4 GB.
+        [[[directives]]]
+            -l = select=1:ncpus=1:mem=16gb
+    [[check_srf]]
+        [[[directives]]]
+            -l = select=1:ncpus=1:mem=4gb
+    [[srf_to_hdf5]]
+        # The Mw 8.15 slab scenario went over 8 GB.
+        [[[directives]]]
+            -l = select=1:ncpus=2:mem=32gb
+    [[generate_station_coordinates]]
+        [[[directives]]]
+            -l = select=1:ncpus=4:mem=16gb
+    [[generate_stoch]]
+        # The Mw 8.15 slab scenario went over 8 GB.
+        [[[directives]]]
+            -l = select=1:ncpus=4:mem=32gb
+    [[hf_sim]]
+        # 8 GB was not enough here (topography_runs).
+        [[[directives]]]
+            -l = select=1:ncpus=8:mem=32gb
+    [[generate_velocity_model]]
+        [[[directives]]]
+            -l = select=1:ncpus=16:mem=72gb
+    [[lf_to_xarray]]
+        [[[directives]]]
+            -l = select=1:ncpus=2:mem=96gb
+    [[bb_sim]]
+        [[[directives]]]
+            -l = select=1:ncpus=4:mem=24gb
+    [[im_calc]]
+        # The largest crustal events took up to 2 h on 16 (95% busy).
+        [[[directives]]]
+            -l = select=1:ncpus=32:mem=72gb
+    [[imdb]]
+        [[[directives]]]
+            -l = select=1:ncpus=2:mem=8gb
+    [[shake_movie]]
+        [[[directives]]]
+            -l = select=1:ncpus=32:mem=128gb
+    [[extract_subset]]
+        [[[directives]]]
+            -l = select=1:ncpus=2:mem=16gb

@@ -1,0 +1,17 @@
+# Installed with each set's workflow: flow.cylc, site/, bin/, lib/
+# and the sets' realisations and tables. Not the rest.
+.venv/
+.github/
+container/
+scripts/
+tests/
+scratch/
+results/
+etc/
+justfile
+pyproject.toml
+uv.lock
+README.md
+CLAUDE.md
+lefthook.yml
+.copier-answers.yml

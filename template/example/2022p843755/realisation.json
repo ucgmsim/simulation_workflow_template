@@ -1,0 +1,510 @@
+{
+    "metadata": {
+        "name": "2022p843755",
+        "version": "1",
+        "defaults_version": "26.7.1Hz",
+        "tag": "geonet",
+        "event_time": null,
+        "region": "nz"
+    },
+    "sources": {
+        "crs": "EPSG:2193",
+        "source_geometries": {
+            "2022p843755": {
+                "type": "fault",
+                "corners": [
+                    {
+                        "latitude": -38.08634951654476,
+                        "longitude": 176.59183257791514,
+                        "depth": 131031.77100268306
+                    },
+                    {
+                        "latitude": -38.079619905274775,
+                        "longitude": 176.61290657505305,
+                        "depth": 131031.77100268306
+                    },
+                    {
+                        "latitude": -38.083649363198816,
+                        "longitude": 176.61496690624963,
+                        "depth": 132968.22899731694
+                    },
+                    {
+                        "latitude": -38.0903793895752,
+                        "longitude": 176.59389199807717,
+                        "depth": 132968.22899731694
+                    }
+                ]
+            }
+        }
+    },
+    "rupture_propagation": {
+        "rupture_causality_tree": {
+            "2022p843755": null
+        },
+        "jump_points": {},
+        "hypocentre": {
+            "s": 0.5,
+            "d": 0.5
+        }
+    },
+    "magnitudes": {
+        "magnitudes": {
+            "2022p843755": 4.29798643204881
+        }
+    },
+    "rakes": {
+        "rakes": {
+            "2022p843755": 99.0
+        }
+    },
+    "empirical": {
+        "tect_type": "SUBDUCTION_SLAB",
+        "models": [
+            "NSHM2022"
+        ]
+    },
+    "rupture_velocity": {
+        "rvfrac": 0.8,
+        "rvfrac_shal": 0.6,
+        "rvfrac_slip_sig": null,
+        "rvfrac_deep": 0.6,
+        "shallow_depth": 6.5,
+        "shallow_transition_range": 1.5,
+        "deep_depth": 17.5,
+        "deep_transition_range": 2.5,
+        "segments": {
+            "2022p843755": {
+                "rvfrac": 0.9,
+                "rvfrac_shal": 1.0,
+                "rvfrac_deep": 1.0
+            }
+        }
+    },
+    "rupture_generation": {
+        "spacing_km": 0.1,
+        "slip": {
+            "family": "truncated_normal",
+            "coefficient_of_variation": 0.75,
+            "side_taper": 0.02,
+            "top_taper": 0.0,
+            "bottom_taper": 0.0
+        },
+        "rise": {
+            "correlation": 0.9,
+            "family": "truncated_normal",
+            "coefficient_of_variation": 0.75,
+            "factor": {
+                "type": "profile",
+                "depth_km": [
+                    5.0,
+                    8.0,
+                    15.0,
+                    20.0
+                ],
+                "values": [
+                    2.0,
+                    1.0,
+                    1.0,
+                    2.0
+                ]
+            },
+            "slip_weight": {
+                "type": "ramp",
+                "centre_km": 2.0,
+                "half_width_km": 1.0,
+                "shallow": 0.0,
+                "deep": 1.0
+            }
+        },
+        "rake": {
+            "sigma_deg": 15.0
+        },
+        "perturbation": {
+            "offset_s": 0.1,
+            "coefficient": 0.5,
+            "correlation": 0.8,
+            "blend_sigma": 4.0
+        },
+        "pulse": {
+            "dt_s": 0.005,
+            "beta": {
+                "type": "profile",
+                "depth_km": [
+                    1.0,
+                    3.0,
+                    5.0,
+                    8.0
+                ],
+                "values": [
+                    0.5,
+                    0.13,
+                    0.13,
+                    0.13
+                ]
+            }
+        },
+        "jump": {
+            "d0_km": 3.0,
+            "delta_km": 1.0,
+            "max_jump_km": 15.0,
+            "probability_cap": 0.99,
+            "interior": false
+        },
+        "segments": {
+            "2022p843755": {
+                "slip": {
+                    "noise": [
+                        {
+                            "relation": {
+                                "strike_exponent": 0.5,
+                                "strike_offset": 2.54817986836,
+                                "dip_exponent": 0.5,
+                                "dip_offset": 2.38817986836
+                            }
+                        }
+                    ]
+                },
+                "rise": {
+                    "slip_coefficient": 0.726
+                }
+            }
+        }
+    },
+    "hf": {
+        "source": {
+            "stress_drop_bars": 50.0,
+            "corner_frequency_constant": 2.1,
+            "corner_frequency_alpha": 0.1,
+            "rupture_velocity": {
+                "sigma": 0.1
+            }
+        },
+        "path": {
+            "rayset": [
+                1
+            ],
+            "path_duration_model": 11
+        },
+        "site": {
+            "fmax_hz": 10.0
+        },
+        "record": {
+            "dt": 0.01
+        },
+        "segments": {
+            "2022p843755": {
+                "source": {
+                    "stress_drop_bars": {
+                        "depth_km": [
+                            0.0,
+                            150.0
+                        ],
+                        "values": [
+                            50.0,
+                            350.0
+                        ]
+                    }
+                }
+            }
+        }
+    },
+    "bb": {
+        "flo": 1.0,
+        "fmidbot": 0.5,
+        "fmin": 0.2,
+        "fhightop": 100.0,
+        "fmax": 101.0,
+        "site_amp_version": "ba2018",
+        "backarc_model": "a16_slab"
+    },
+    "log_trail": {
+        "log": [
+            {
+                "utility": "realisation-gen",
+                "version": "2026.12.8",
+                "timestamp": "2026-12-18T07:29:30.730515+00:00",
+                "args": [
+                    "gcmt",
+                    "2022p843755",
+                    "26.7.1Hz",
+                    "subduction/2022p843755/realisation.json",
+                    "finite-fault",
+                    "--tectonic-type",
+                    "slab",
+                    "--nodal-plane",
+                    "most_likely",
+                    "--solution-origin",
+                    "events/CMT_solutions.csv"
+                ]
+            },
+            {
+                "utility": "generate-domain",
+                "version": "2026.12.8",
+                "timestamp": "2026-12-18T07:29:34.434641+00:00",
+                "args": [
+                    "subduction/2022p843755/realisation.json",
+                    "--solver",
+                    "sw4"
+                ]
+            }
+        ]
+    },
+    "velocity_model": {
+        "min_vs": 0.5,
+        "version": "2.09",
+        "topo_type": "SQUASHED_TAPERED",
+        "ds_multiplier": 1.2,
+        "vs30": 500.0,
+        "s_wave_velocity": 3500.0,
+        "rrup_interpolants": [
+            [
+                3.5,
+                3.6,
+                3.7,
+                3.8,
+                3.9,
+                4.0,
+                4.1,
+                4.2,
+                4.3,
+                4.4,
+                4.5,
+                4.6,
+                4.7,
+                4.8,
+                4.9,
+                5.0,
+                5.1,
+                5.2,
+                5.3,
+                5.4,
+                5.5,
+                5.6,
+                5.7,
+                5.8,
+                6.0,
+                6.5,
+                7.0,
+                7.5,
+                8.0
+            ],
+            [
+                96.001584,
+                95.96318337,
+                98.0,
+                102.0,
+                108.02690269,
+                114.86856676,
+                123.44523863,
+                128.68959965,
+                134.58683383,
+                145.68111725,
+                157.68992642,
+                170.68864766,
+                188.45405921,
+                192.22314039,
+                203.98873437,
+                216.47447683,
+                233.19667576,
+                248.66112894,
+                258.19003824,
+                268.72840715,
+                280.03281854,
+                297.1730673,
+                300.0,
+                300.0,
+                300.0,
+                300.0,
+                300.0,
+                300.0,
+                300.0
+            ]
+        ],
+        "fault_buffer": 14.0
+    },
+    "sw4": {
+        "verbose": 2,
+        "printcycle": 10,
+        "nz_min": 12,
+        "commands": [
+            {
+                "name": "grid",
+                "parameters": {}
+            },
+            {
+                "name": "supergrid",
+                "parameters": {
+                    "width": 12000.0
+                }
+            },
+            {
+                "name": "attenuation",
+                "parameters": {
+                    "maxfreq": 2.5,
+                    "phasefreq": 0.5,
+                    "nmech": 3
+                }
+            },
+            {
+                "name": "developer",
+                "parameters": {
+                    "cfl": 1.3,
+                    "reporttiming": true
+                }
+            },
+            {
+                "name": "prefilter",
+                "parameters": {
+                    "order": 4,
+                    "passes": 2,
+                    "fc1": null,
+                    "fc2": 1.11647,
+                    "type": "lowpass"
+                }
+            },
+            {
+                "name": "topography",
+                "parameters": {
+                    "order": 4
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "topo",
+                    "z": 0.0,
+                    "file": "topo",
+                    "cycle": 0,
+                    "precision": "float"
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "grid",
+                    "z": 0.0,
+                    "file": "grid",
+                    "cycle": 0,
+                    "precision": "float"
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "p",
+                    "z": 0.0,
+                    "file": "surf_vp",
+                    "cycle": 0,
+                    "precision": "float"
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "s",
+                    "z": 0.0,
+                    "file": "surf_vs",
+                    "cycle": 0,
+                    "precision": "float"
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "rho",
+                    "z": 0.0,
+                    "file": "surf_rho",
+                    "cycle": 0,
+                    "precision": "float"
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "mag",
+                    "z": 0.0,
+                    "file": "surf_mag",
+                    "timeInterval": 0.1,
+                    "precision": "float",
+                    "zfp-precision": 12
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "velmag",
+                    "z": 0.0,
+                    "file": "surf_velmag",
+                    "timeInterval": 0.1,
+                    "precision": "float",
+                    "zfp-precision": 12
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "uz",
+                    "z": 0.0,
+                    "file": "surf_uz",
+                    "timeInterval": 0.1,
+                    "precision": "float",
+                    "zfp-precision": 12
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "hmax",
+                    "z": 0.0,
+                    "file": "surf_hmax",
+                    "precision": "float"
+                }
+            },
+            {
+                "name": "imagehdf5",
+                "parameters": {
+                    "mode": "vmax",
+                    "z": 0.0,
+                    "file": "surf_vmax",
+                    "precision": "float"
+                }
+            }
+        ]
+    },
+    "refinements": {
+        "refinements": [
+            {
+                "resolution": 100.0,
+                "bottom": 3000.0
+            },
+            {
+                "resolution": 200.0,
+                "bottom": 25000.0
+            }
+        ],
+        "unbounded_refinement_resolution": 400.0
+    },
+    "domain": {
+        "domain": [
+            {
+                "latitude": -38.240997654542895,
+                "longitude": 176.14292501436788
+            },
+            {
+                "latitude": -38.447769777047036,
+                "longitude": 176.80329028665548
+            },
+            {
+                "latitude": -37.96031623006085,
+                "longitude": 177.04549710374604
+            },
+            {
+                "latitude": -37.75471787215318,
+                "longitude": 176.38904260754984
+            }
+        ],
+        "depth": 147.0,
+        "duration": 28.015971645094897,
+        "crs": "EPSG:2193"
+    }
+}
