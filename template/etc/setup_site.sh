@@ -14,23 +14,25 @@
 # at the end.
 set -euo pipefail
 
-# What differs between the clusters, told apart by their filesystems:
+# What differs between the clusters, told apart by their filesystems. The
+# projects here are whose scratch holds the run directories; the one the jobs
+# are charged to is in site/<site>.cylc, and may be another.
 #   run_folder     where ~/cylc-run and ~/cylc-src point
 #   job_runner     of the platform the site file names, etc/global.cylc.example
 if [[ -d /nesi/nobackup ]]; then
     site=nesi
-    project=[= nesi_project =]
+    project=nesi00213
     run_folder=/nesi/nobackup/$project/RunFolder/$USER
     platform=mahuika
     job_runner=slurm
-elif [[ -d /uoc/project/[= cascade_project =] ]]; then
+elif [[ -d /uoc/project/uoc40001 ]]; then
     site=cascade
-    project=[= cascade_project =]
+    project=uoc40001
     run_folder=/uoc/project/$project/scratch/$USER
     platform=cascade
     job_runner=pbs
 else
-    echo "neither /nesi/nobackup nor /uoc/project/[= cascade_project =] is here: run this on Mahuika's or Cascade's login node" >&2
+    echo "neither /nesi/nobackup nor /uoc/project/uoc40001 is here: run this on Mahuika's or Cascade's login node" >&2
     exit 1
 fi
 RUN_FOLDER=${RUN_FOLDER:-$run_folder}
@@ -181,7 +183,7 @@ else
     # shellcheck disable=SC2016 # for the profile to expand, not this script
     [[ -f "$profile" ]] || echo 'test -r ~/.bashrc && . ~/.bashrc' > "$profile"
     # shellcheck disable=SC2016
-    printf '\n# uv, just, cylc ([= name =]/etc/setup_site.sh)\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
+    printf '\n# uv, just, cylc (etc/setup_site.sh)\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$profile"
     did "$bin put on PATH in $profile"
 fi
 if [[ "$(in_login_shell 'command -v cylc' | tail -1)" != "$(command -v cylc)" ]]; then
