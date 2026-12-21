@@ -1,6 +1,8 @@
 # Installed with each set's workflow: flow.cylc, site/, bin/, lib/
 # and the sets' realisations and tables. Not the rest.
 .venv/
+.claude/
+__pycache__/
 .github/
 container/
 scripts/
@@ -14,4 +16,3 @@ uv.lock
 README.md
 CLAUDE.md
 lefthook.yml
-.copier-answers.yml

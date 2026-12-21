@@ -91,6 +91,12 @@
     share/slices/event_id=<event>/slice.parquet
 
 [% endif %]
+    and manifest.json (bin/write_manifest.py): the commit of this
+    repository the workflow was installed from and whether it had
+    uncommitted changes, the pins, the container's packages, SW4's build,
+    and every uploaded file's size and SHA-256. It is uploaded last, so its
+    presence marks a complete upload.
+
     uploaded to {{ UPLOAD_URL }}/{{ SET }}/<event> with the job logs, but
     for the full waveforms (realisation.hf, lf/realisation.lf/.bb): of those
     only the observation stations' subsets go. `cleanup` checks every upload
@@ -237,6 +243,8 @@
         mv -f "$part" "$CONTAINER"
         apptainer inspect "$CONTAINER"
         """
+        # For each event's manifest: what the container holds.
+        post-script = apptainer exec -c "$CONTAINER" python -m pip freeze > "$CYLC_WORKFLOW_SHARE_DIR/pip-freeze.txt"
 
     [[fetch_sites]]
         inherit = NETWORK
@@ -537,7 +545,16 @@
 
     [[upload]]
         inherit = NETWORK
+        # The manifest is written first, from the files as they are uploaded,
+        # and uploaded last.
         script = """
+        python3 -I "$CYLC_WORKFLOW_RUN_DIR/bin/write_manifest.py" "$SHARE_DIR" \
+            --name "{{ NAME }}" --set "{{ SET }}" --event "$EVENT" --site "{{ SITE }}" \
+            --destination "$UPLOAD_DIR" \
+            --installed-realisation "$CYLC_WORKFLOW_RUN_DIR/{{ SET }}/$EVENT/realisation.json" \
+            --container-url "{{ CONTAINER_URL }}" --container-sha256 "{{ CONTAINER_SHA256 }}" \
+            --nzcvm-release "{{ NZCVM_RELEASE }}" --sw4-commit "{{ SW4_COMMIT }}" \
+            --sites-url "{{ SITES_URL }}" --sites-sha256 "{{ SITES_SHA256 }}"
         rclone copy "$SHARE_DIR" "$UPLOAD_DIR" \
             --include "/realisation.{json,h5,srf,toml,geojson}" \
             --include "/realisation_subset.hf" \
@@ -548,6 +565,7 @@
             --include "/lf/shake_movie.{mp4,json}" \
             --order-by size,ascending
         rclone copy "$IMDB_DIR" "$IMDB_UPLOAD_DIR" --include "/event_id=$EVENT/imdb.duckdb"
+        rclone copyto "$SHARE_DIR/manifest.json" "$UPLOAD_DIR/manifest.json"
 [% if purpose == 'validation' %]
         # --update leaves a slice there that was remade since at a newer
         # version of bin/slice_imdb.py.
@@ -568,6 +586,7 @@
             --include "/realisation_subset.hf" \
             --include "/stoch.h5" \
             --include "/logs.tar.gz" \
+            --include "/manifest.json" \
             --include "/lf/realisation.json" \
             --include "/lf/realisation_subset.{lf,bb}" \
             --include "/lf/intensity_measures.h5" \

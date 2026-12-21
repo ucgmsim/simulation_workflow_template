@@ -7,10 +7,11 @@
 [% else %]
 #   just realisation SET RUPTURE     # one NSHM rupture's realisation (NSHMDB: the database)
 [% endif %]
-#   just realisations SET LIST       # every event listed in LIST (one a line, '#' comments), then `events`
+#   just realisations SET            # every event listed in SET/list.txt (one a line, '#' comments), then `events`
 #   just events SET                  # the set's cycle order, SET/events.txt, from its realisations
 #   just check                       # what CI checks: Jinja2, cylc validate, shellcheck, tests
-#   just install SET                 # on the site's login node: cylc vip SET
+#   just check-site SET              # on the site's login node: can it run SET? (tools, stores, Dropbox, monitor)
+#   just install SET                 # on the site's login node: cylc vip SET, from a clean, committed tree
 #   just site=nesi install SET       # ... on REANNZ rather than the default
 #   just results SET EVENT           # download an event's uploaded results into results/
 #   just build upload                # build the runner container and publish it
@@ -30,6 +31,9 @@ workflow_version := "2026.12.8"
 defaults_version := "26.7.1Hz"
 # Realisations made at once.
 jobs := "8"
+# `just dirty=yes install SET` installs from a tree with uncommitted changes
+# (each event's manifest.json then says so).
+dirty := "no"
 # Results go to <upload_url>/<set>/<event>, containers to <upload_url>/containers.
 upload_url := "[= upload_url =]"
 
@@ -38,7 +42,9 @@ sif := root / "container/runner.sif"
 # Every ucgmsim command at the container's pins (container/ucgmsim-packages.txt).
 ucgmsim := "uv run --no-project --python 3.13 --with-requirements " + root / "container/ucgmsim-packages.txt"
 [% if purpose == 'forward' %]
-# The NSHM rupture database the realisations are drawn from.
+# The NSHM rupture database the realisations are drawn from. A rupture id is
+# only meaningful for one build of it: record which in the README, and use a
+# build the pinned nshmdb (container/ucgmsim-packages.txt) can read.
 nshmdb := env("NSHMDB", root / "scratch/nshmdb.db")
 [% endif %]
 
@@ -48,9 +54,16 @@ default:
 
 # ---------------------------------------------------------- realisations --
 
-# Make the realisations of the events listed in LIST (one a line, '#' comments), then the set's cycle order.
-realisations set list: && (events set)
-    grep -v '^\s*\(#\|$\)' {{ root }}/{{ list }} | xargs -P {{ jobs }} -I{} just realisation {{ set }} {}
+# Make the realisations of the events listed in SET/list.txt (one a line, '#' comments; commit it), then the set's cycle order. Events that fail are reported and the command fails, but the rest are still ordered.
+realisations set list=(set / "list.txt"):
+    #!/usr/bin/env bash
+    set -uo pipefail
+    cd {{ root }}
+    status=0
+    sed 's/#.*//; s/^\s*//; s/\s*$//' {{ list }} | grep -v '^$' |
+        xargs -P {{ jobs }} -I{} {{ just_executable() }} --justfile {{ justfile() }} realisation {{ set }} {} || status=$?
+    {{ just_executable() }} --justfile {{ justfile() }} events {{ set }}
+    exit "$status"
 
 [% if purpose == 'validation' %]
 # One event's realisation from GeoNet's CMT, on the classifier's plane; tectonic: crustal, interface, slab or classified.
@@ -67,9 +80,9 @@ realisation set event tectonic="crustal":
     rm -f "$out"
     {
         {{ ucgmsim }} realisation-gen gcmt {{ event }} {{ defaults_version }} "$out" finite-fault \
-            "${tect[@]}" --nodal-plane most_likely
-        {{ ucgmsim }} generate-domain "$out" --solver sw4
-    } &> "$log" || { echo "{{ event }}: failed, see $log" >&2; exit 1; }
+            "${tect[@]}" --nodal-plane most_likely &&
+            {{ ucgmsim }} generate-domain "$out" --solver sw4
+    } &> "$log" || { rm -f "$out"; rmdir "$(dirname "$out")" 2> /dev/null; echo "{{ event }}: failed, see $log" >&2; exit 1; }
     echo "{{ event }}: {{ tectonic }}, most_likely"
 [% else %]
 # One NSHM rupture's realisation, named for its rupture id in the database.
@@ -84,9 +97,11 @@ realisation set rupture:
     # Each command adds its sections to the file: start from nothing.
     rm -f "$out"
     {
-        {{ ucgmsim }} realisation-gen nshm-rupture {{ nshmdb }} {{ rupture }} "$out" {{ defaults_version }}
-        {{ ucgmsim }} generate-domain "$out" --solver sw4
-    } &> "$log" || { echo "{{ rupture }}: failed, see $log" >&2; exit 1; }
+        # A rupture id means a different rupture in each build of the database.
+        sha256sum {{ nshmdb }} &&
+            {{ ucgmsim }} realisation-gen nshm-rupture {{ nshmdb }} {{ rupture }} "$out" {{ defaults_version }} &&
+            {{ ucgmsim }} generate-domain "$out" --solver sw4
+    } &> "$log" || { rm -f "$out"; rmdir "$(dirname "$out")" 2> /dev/null; echo "{{ rupture }}: failed, see $log" >&2; exit 1; }
     echo "{{ rupture }}"
 [% endif %]
 
@@ -96,13 +111,16 @@ events set:
     set -euo pipefail
     cd {{ root }}/{{ set }}
     touch events.txt
-    present=$(find . -mindepth 2 -maxdepth 2 -name realisation.json | cut -d/ -f2 | sort)
+    find . -mindepth 2 -maxdepth 2 -name realisation.json | cut -d/ -f2 | sort > events.txt.present
     {
-        grep -Fxf <(echo "$present") events.txt || true
-        comm -23 <(echo "$present") <(sort events.txt)
+        grep -Fxf events.txt.present events.txt || true
+        comm -23 events.txt.present <(sort events.txt)
     } > events.txt.tmp
     mv events.txt.tmp events.txt
+    rm events.txt.present
     echo "{{ set }}: $(wc -l < events.txt) events"
+    # A set with no realisations has no cycle order, rather than an empty one.
+    [[ -s events.txt ]] || rm events.txt
 
 # ----------------------------------------------------------------- flows --
 
@@ -112,11 +130,19 @@ check:
     uvx --from shellcheck-py==0.11.0.1 {{ root }}/etc/check_flow.sh
     uv run --no-sync pytest -q
 
-# Install and play a set on the site, from its login node, as <name>/<set>.
+# Check the site's login node can run a set: tools, the platform, Dropbox, the task environment, the stores, the pins' data and the monitor.
+check-site set="example":
+    NAME="{{ name }}" SITE="{{ site }}" UPLOAD_URL="{{ upload_url }}" {{ root }}/etc/check_site.sh {{ set }}
+
+# Install and play a set on the site, from its login node, as <name>/<set>. The tree must be committed, so that each event's manifest names the code that ran it.
 install set:
     #!/usr/bin/env bash
     set -euo pipefail
     cd {{ root }}
+    if [[ "{{ dirty }}" != yes ]]; then
+        git rev-parse --git-dir > /dev/null 2>&1 || { echo "not a git repository: commit the campaign before installing it (or dirty=yes)" >&2; exit 1; }
+        [[ -z "$(git status --porcelain)" ]] || { echo "uncommitted changes: commit them, so the results can name the code that made them (or dirty=yes)" >&2; git status --short >&2; exit 1; }
+    fi
     test -s {{ set }}/events.txt || { echo "no {{ set }}/events.txt: run 'just events {{ set }}'" >&2; exit 1; }
     cmp -s {{ set }}/events.txt <(cut -d' ' -f1 {{ set }}/sw4_{{ site }}.txt 2>/dev/null) || \
         { echo "{{ set }}/sw4_{{ site }}.txt doesn't give a job shape for each line of events.txt: cost the set first" >&2; exit 1; }

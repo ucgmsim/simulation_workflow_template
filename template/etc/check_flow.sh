@@ -23,6 +23,13 @@ export CYLC_CONF_PATH="$work/conf"
 
 status=0
 
+# A set with a list but no cycle order isn't checked below: say so.
+for list in */list.txt; do
+    if [[ -f "$list" && ! -s "${list%/*}/events.txt" ]]; then
+        echo "${list%/*}/ has no events.txt, so it is not checked: just realisations ${list%/*}" >&2
+    fi
+done
+
 # cylc install refuses a source directory holding one of its run directory's
 # names, ignored or not.
 for reserved in log share work _cylc-install .service runN; do

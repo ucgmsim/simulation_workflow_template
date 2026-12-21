@@ -38,12 +38,22 @@ changes into this repository.
 
 ## A new set
 
-    just realisations SET LIST       # LIST: one event a line
-    just events SET                  # (run by the above) SET/events.txt
+Name the set for what it holds, list its events in `SET/list.txt` (one a
+line, `#` comments), commit the list, and
 
-Then cost the set to get its job shapes, `SET/sw4_<site>.txt`, and check:
+    just realisations SET            # each event of SET/list.txt, then SET/events.txt
+
+An event that can't be made is reported and left out of `events.txt`; keep
+it in the list as a comment saying why. Then cost the set to get its job
+shapes, `SET/sw4_<site>.txt`, for every site (the checks validate each set on
+each), and check:
 
     just check
+
+## Sets
+
+Describe each set here: what its events are, how and when their
+realisations were made, and anything left out.
 
 Once a set has started, only append to `events.txt`: cycle N is line N.
 
@@ -52,8 +62,36 @@ Once a set has started, only append to `events.txt`: cycle N is line N.
 On the cluster's login node, with the site's platform copied from
 `etc/global.cylc.example` into `~/.cylc/flow/global.cylc`:
 
+    just check-site SET              # can this login node run it?
     just install SET
     just site=nesi install SET       # on a site other than the default
+
+`check-site` reports everything missing, the Cylc monitor included (see
+Monitoring). `install` refuses a tree with uncommitted changes: each event
+uploads a `manifest.json` naming the commit, pins and checksums that made
+its results, and that is only true of a committed tree.
+
+## Monitoring
+
+Campaigns report to the Cylc monitor at https://cylc.lispandfound.xyz
+(dashboard at `/-/dashboards/cylc`), through the `cylc-monitor` main-loop
+plugin. It is where job sizes and failures are seen, and what the cost
+estimates are fitted to. To set it up, ask Jake Faulkner for a writer token,
+then on the login node:
+
+    uv tool install cylc-flow==8.7.0 --with cylc-monitor
+    mkdir -p ~/.config/cylc-monitor
+    echo https://cylc.lispandfound.xyz > ~/.config/cylc-monitor/url
+    install -m 600 /dev/stdin ~/.config/cylc-monitor/token   # paste the token, then Ctrl-D
+
+and add to `~/.cylc/flow/global.cylc`:
+
+    [scheduler]
+        [[main loop]]
+            plugins = cylc monitor
+
+A scheduler loads the plugin only when it starts, so do this before
+`just install`.
 
 Results go to `[= upload_url =]/<set>/<event>`, and every event's intensity
 measures to `<set>/imdb/event_id=<event>/imdb.duckdb`, which DuckDB reads as

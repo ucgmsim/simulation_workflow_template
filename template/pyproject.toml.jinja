@@ -40,7 +40,7 @@ extra-paths = ["etc", "lib/python", "bin"]
 allowed-unresolved-imports = ["workflow.**", "velocity_modelling.**", "numpy", "shapely", "pyproj", "zarr"]
 
 [tool.deptry]
-known_first_party = ["check_jinja", "event_slot", "nzcvm_release", "slice_imdb"]
+known_first_party = ["check_jinja", "event_slot", "nzcvm_release", "slice_imdb", "write_manifest"]
 
 [tool.deptry.package_module_name_map]
 # cylc-flow is imported as cylc.
@@ -51,7 +51,7 @@ cylc-flow = "cylc"
 DEP001 = ["workflow", "velocity_modelling", "numpy", "shapely", "pyproj", "zarr"]
 
 [tool.npdlint]
-include = ["etc/check_jinja.py", "bin/nzcvm_release.py"[% if purpose == 'validation' %], "bin/slice_imdb.py"[% endif %]]
+include = ["etc/check_jinja.py", "bin/nzcvm_release.py", "bin/write_manifest.py"[% if purpose == 'validation' %], "bin/slice_imdb.py"[% endif %]]
 
 [tool.numpydoc_validation]
 checks = ["GL05", "GL08", "GL10", "PR01", "PR02", "PR03", "PR04", "PR05", "PR06", "PR07", "RT01", "RT02", "RT03", "RT04", "YD01"]

@@ -4,6 +4,10 @@ A simulation campaign from [= _src_path =]: sets of realisations and one
 Cylc workflow that runs a set, one cycle per event. README.md has the layout.
 Every task has a `just` recipe; run `just` to list them.
 
+For anything beyond a small edit (starting a set, getting a login node
+ready, a failed task, a new task or variant, tracing a result), use the
+`simulation-workflow` skill in `.claude/skills/`.
+
 ## Rules
 
 - **Jinja2 in `flow.cylc` and `site/*.cylc` is substitution only** (`set`,
@@ -23,5 +27,11 @@ Every task has a `just` recipe; run `just` to list them.
   `workflow_version` in the justfile must agree.
 - **The realisation is written by one task at a time.** Tasks that run
   beside each other read their own copy (see the graph's comment).
-- Run `just check` before installing or pushing.
+- **Results name their code.** `just install` refuses uncommitted changes,
+  and each event uploads a `manifest.json` last. A file added to `upload`
+  goes in `cleanup`'s check and in `RESULTS` in `bin/write_manifest.py`.
+- **Each set has a committed `list.txt`**: what was asked for, with events
+  that could not be made commented out and why.
+- Run `just check` before installing or pushing, and `just check-site SET`
+  on the login node before `just install`.
 - Template-wide fixes belong in the template, then `uvx copier update` here.
