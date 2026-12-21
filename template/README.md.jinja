@@ -59,8 +59,17 @@ Once a set has started, only append to `events.txt`: cycle N is line N.
 
 ## Running
 
-On the cluster's login node, with the site's platform copied from
-`etc/global.cylc.example` into `~/.cylc/flow/global.cylc`:
+The first time on a cluster, on its login node and from your clone, set your
+account up:
+
+    etc/setup_site.sh
+
+It works on Cascade and Mahuika. It installs uv, just, and Cylc with the
+monitor plugin, links `~/cylc-src` and `~/cylc-run` to scratch, adds the
+site's platform and the plugin to `~/.cylc/flow/global.cylc`, and asks for the
+monitor's writer token (from Jake Faulkner). It lists what is left for you,
+such as the Dropbox login (`rclone config`), and can be run again safely. Then
+log in again, and:
 
     just check-site SET              # can this login node run it?
     just install SET
@@ -76,8 +85,8 @@ its results, and that is only true of a committed tree.
 Campaigns report to the Cylc monitor at https://cylc.lispandfound.xyz
 (dashboard at `/-/dashboards/cylc`), through the `cylc-monitor` main-loop
 plugin. It is where job sizes and failures are seen, and what the cost
-estimates are fitted to. To set it up, ask Jake Faulkner for a writer token,
-then on the login node:
+estimates are fitted to. `etc/setup_site.sh` sets it up. By hand: ask Jake
+Faulkner for a writer token, then on the login node:
 
     uv tool install cylc-flow==8.7.0 --with cylc-monitor
     mkdir -p ~/.config/cylc-monitor

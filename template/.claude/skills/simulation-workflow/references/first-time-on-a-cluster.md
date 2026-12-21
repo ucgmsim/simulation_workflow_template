@@ -12,6 +12,13 @@ session the person opened and is watching; it never logs in itself.
 
 ## On the login node
 
+`etc/setup_site.sh` does steps 1, 2 and 4 on Cascade and Mahuika, for the
+person to run in their own session. It also points `~/cylc-run` and
+`~/cylc-src` at scratch, because run directories hold the simulations' output
+and outgrow a home directory (20 GB on Mahuika). It keeps what is already
+there, asks for the monitor token, and ends with what is left to do. The steps,
+for doing them by hand or on another cluster:
+
 1. **Tools.** `cylc` 8.7 or later, `git`, `rclone`, `apptainer`, `wget`,
    `curl`, `unzip`, `python3`, `just`, `uv`. Install the user-level ones with
    uv, never system-wide: `uv tool install cylc-flow==8.7.0 --with

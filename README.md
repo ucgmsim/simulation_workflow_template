@@ -22,6 +22,8 @@ realisation and whether the flow writes residual slices.
 
 - `justfile`: `realisation`, `realisations`, `events`, `check`,
   `check-site`, `install`, `results`, `build`, `upload`.
+- `etc/setup_site.sh`: sets up a new user's account on Cascade or Mahuika (uv,
+  just, Cylc, the monitor, run directories on scratch).
 - `just check-site`: a preflight for a login node (tools, platform, Dropbox,
   task environment, stores, the Cylc monitor).
 - A `manifest.json` uploaded with each event: the commit, pins, packages and
